@@ -1115,6 +1115,8 @@ private struct Linker {
             return chainType(steps, file: f, scope: occurrence.scope, context: occurrence.context)
         case .returned:
             return returnType(for: occurrence, file: f)
+        case .switchValue:
+            return returnType(for: occurrence, file: f)
         case .bodyValue:
             let kind = files[f].scopes[occurrence.scope].kind
             guard kind == .function || kind == .accessor else { return nil }
@@ -1274,6 +1276,46 @@ private struct Linker {
             current = files[f].scopes[s].parent
         }
         return nil
+    }
+
+    /// `(steps: [Step], done: Bool)` → the type labeled `label`.
+    static func tupleElement(labeled label: String, in text: String) -> String? {
+        var position = 0
+        while let element = tupleElementWithLabel(text, position) {
+            if element.label == label {
+                return element.type
+            }
+            position += 1
+        }
+        return nil
+    }
+
+    static func tupleElementWithLabel(_ text: String, _ position: Int) -> (label: String?, type: String)? {
+        guard text.hasPrefix("("), text.hasSuffix(")") else { return nil }
+        let inner = text.dropFirst().dropLast()
+        var parts: [Substring] = []
+        var depth = 0
+        var start = inner.startIndex
+        for index in inner.indices {
+            switch inner[index] {
+            case "(", "[", "<":
+                depth += 1
+            case ")", "]", ">":
+                depth -= 1
+            case "," where depth == 0:
+                parts.append(inner[start..<index])
+                start = inner.index(after: index)
+            default:
+                break
+            }
+        }
+        parts.append(inner[start...])
+        guard position < parts.count, parts.count > 1 else { return nil }
+        let part = String(parts[position]).trimmingSpaces()
+        if let colon = topLevelColon(in: Substring(part)) {
+            return (String(part[..<colon]).trimmingSpaces(), String(part[part.index(after: colon)...]).trimmingSpaces())
+        }
+        return (nil, part)
     }
 
     /// `(String, ModuleRole)` → element `position`, without its label.
@@ -1485,6 +1527,10 @@ private struct Linker {
             default:
                 break
             }
+        }
+        // `(steps: [Step], done: Bool)`: a labeled tuple element.
+        if labels == nil, bare.hasPrefix("("), let element = Self.tupleElement(labeled: name, in: bare) {
+            return type.with(element)
         }
         // A library type: what the profile knows of it.
         func known() -> TypeRef? {

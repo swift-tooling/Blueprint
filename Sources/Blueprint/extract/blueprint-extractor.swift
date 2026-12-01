@@ -764,6 +764,11 @@ private struct Walker {
         var k = i
         var depth = 0
         var inIndex: Int?
+        // `compactMap {\n component in`: parameters may start on the next line.
+        while k < count, isNewline(k) {
+            k += 1
+        }
+        let first = k
         while k < count {
             let t = tokens[k]
             if t.kind == .newline, depth == 0 {
@@ -789,16 +794,16 @@ private struct Walker {
         guard let end = inIndex else { return }
         // `{ x -> Node in`: the closure's written result type.
         var arrow = end - 1
-        while arrow > i, !isOp(arrow, "->") {
+        while arrow > first, !isOp(arrow, "->") {
             arrow -= 1
         }
-        if arrow > i, isOp(arrow, "->") {
+        if arrow > first, isOp(arrow, "->") {
             let result = joinTokens(from: arrow + 1, to: end).trimmingSpaces()
             if !result.isEmpty {
                 facts.scopes[currentScope].result = result
             }
         }
-        var j = i
+        var j = first
         if isPunct(j, .openBracket) {
             j = matchingClose(j) + 1
         }
@@ -1017,6 +1022,10 @@ private struct Walker {
             // `case .a, .b:` continues a case list.
             if isPunct(p, .comma), let caseAt = caseKeyword(before: p) {
                 return caseExpectation(caseAt: caseAt, member: start + 1)
+            }
+            // `case .a: .x` where the switch is a body's value (`var k: T { switch … }`).
+            if isPunct(p, .colon), caseKeyword(before: p) != nil, switchIsBodyValue(opener: opener) {
+                return .switchValue
             }
             // `cond ? .a : .b` at statement level.
             if isPunct(p, .colon) {
@@ -1262,6 +1271,25 @@ private struct Walker {
             j -= 1
         }
         return nil
+    }
+
+    /// The switch whose body opens at `opener` is the whole value of a
+    /// function or getter body, or follows `return`.
+    func switchIsBodyValue(opener: Int) -> Bool {
+        var s = opener - 1
+        let limit = max(0, opener - 200)
+        while s >= limit, !(isIdent(s) && text(s) == "switch") {
+            if isPunct(s, .openBrace) || isPunct(s, .closeBrace) {
+                return false
+            }
+            s -= 1
+        }
+        guard s >= limit else { return false }
+        var b = s - 1
+        while b >= 0, isNewline(b) {
+            b -= 1
+        }
+        return b >= 0 && (isPunct(b, .openBrace) || (isIdent(b) && text(b) == "return"))
     }
 
     /// `case .x` in `switch subject { }`, or `if case .x = value`.

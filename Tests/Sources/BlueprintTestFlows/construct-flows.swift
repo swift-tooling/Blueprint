@@ -199,6 +199,22 @@ enum ConstructFlows {
                 return .init(weight: 1, kind: .b)
             }
         }
+        var label: Kind {
+            switch required.kind {
+            case .a: .b
+            case .b: .a
+            }
+        }
+        func pairs() -> (edges: [Edge], done: Bool) { ([], true) }
+        func newline(edges: [Edge]) {
+            _ = edges.compactMap {
+                item in
+                item.weight
+            }
+            for pe in pairs().edges {
+                _ = pe.kind
+            }
+        }
         func optionals(one: Edge?, many: [Edge]?) {
             _ = one.map { $0.weight }
             _ = many?.map { $0.kind }
@@ -514,6 +530,9 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, closures, "_ = e.kind", "kind"), "references Edge.kind inferred", "a range subscript is a slice")
             try Expect.equal(FixtureWorld.at(index, closures, "one.map { $0.weight }", "weight"), "references Edge.weight inferred", "Optional.map passes the wrapped value")
             try Expect.equal(FixtureWorld.at(index, closures, "return .init(required:", "required"), "references Words.required qualified", "return .init in a -> Self function")
+            try Expect.equal(FixtureWorld.at(index, closures, "case .a: .b", "b"), "references Kind.b inferred", "a switch as a getter's value")
+            try Expect.equal(FixtureWorld.at(index, closures, "            item.weight", "weight"), "references Edge.weight inferred", "a closure parameter on the next line")
+            try Expect.equal(FixtureWorld.at(index, closures, "_ = pe.kind", "kind"), "references Edge.kind inferred", "a labeled tuple result")
             try Expect.equal(FixtureWorld.at(index, closures, "return .init(weight: 1", "weight"), "references Edge.weight qualified", "return .init in a closure with a written result")
             try Expect.equal(FixtureWorld.at(index, closures, "many?.map { $0.kind }", "kind"), "references Edge.kind inferred", "optional chaining then map over elements")
             try Expect.equal(FixtureWorld.at(index, closures, "ch == .lessThan", "lessThan"), "references UInt8.lessThan inferred", "String.utf8 elements, known to the profile")

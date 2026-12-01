@@ -279,6 +279,8 @@ public extension Blueprint {
         /// The first expression of a body: a single-expression function or
         /// getter returns it (`var v: T { .x }`).
         case bodyValue
+        /// A case's value in a switch that is a body's value.
+        case switchValue
         /// An element of an array or set literal whose type is expected.
         indirect case element(Expectation)
         /// A value in a dictionary literal whose type is expected.
