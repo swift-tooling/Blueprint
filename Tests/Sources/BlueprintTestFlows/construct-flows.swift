@@ -36,9 +36,47 @@ enum ConstructFlows {
 
     static let implicit = """
     enum Mode { case fast, slow }
+    struct Config { var mode: Mode }
     func run(_ mode: Mode) {}
-    func go() {
+    func all(_ modes: [Mode]) {}
+    func pick() -> Mode {
+        return .fast
+    }
+    func go(m: Mode) {
         run(.fast)
+        _ = m == .slow
+        switch m {
+        case .fast:
+            break
+        case .slow, .fast:
+            break
+        }
+        all([.slow, .fast])
+        _ = Config(mode: .slow)
+        if case .slow = m {}
+        let x = .fast
+        var list: [Mode] = []
+        list.append(.slow)
+        let table: [String: Mode] = ["f": .fast]
+        _ = m == .fast ? Mode.slow : .fast
+    }
+    func choose(_ b: Bool) -> Mode {
+        return b ? .fast : .slow
+    }
+    func kinds() -> [Mode] {
+        return [.slow]
+    }
+    extension UInt8 {
+        static let dot: UInt8 = 0x2E
+    }
+    func isDot(_ c: UInt8) -> Bool {
+        c == .dot
+    }
+    func both(_ r: Mode?) {
+        switch r {
+        case let .some(a), let .none:
+            break
+        }
     }
     """
 
@@ -74,6 +112,28 @@ enum ConstructFlows {
                 _ = scope.owner
             }
             return facts.scopes[s].owner
+        }
+    }
+    """
+
+    static let bindings = """
+    struct Item { var name: String; static let empty = Item(name: "") }
+    struct Box {
+        var items: [Item]
+        var spare: Item?
+        init(items: [Item]) { self.items = items; self.spare = nil }
+        func run(extra: Item?) {
+            for (i, item) in items.enumerated() {
+                _ = item.name
+                _ = i
+            }
+            guard let spare else { return }
+            _ = spare.name
+            if let extra {
+                _ = extra.name
+            }
+            let made = Box(items: [.empty])
+            _ = made
         }
     }
     """
@@ -191,10 +251,22 @@ enum ConstructFlows {
 
         TestFlow("construct-implicit-member", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(implicit)
-            try Expect.equal(
-                FixtureWorld.at(index, implicit, "run(.fast)", "fast"),
-                "references ?Mode.fast unresolved(implicit member)",
-                "implicit member is listed, not resolved"
+            try Expect.equal(FixtureWorld.at(index, implicit, "run(.fast)", "fast"), "references Mode.fast inferred", "argument: the parameter's type")
+            try Expect.equal(FixtureWorld.at(index, implicit, "m == .slow", "slow"), "references Mode.slow inferred", "compared with a typed value")
+            try Expect.equal(FixtureWorld.at(index, implicit, "case .fast:", "fast"), "references Mode.fast inferred", "switch subject")
+            try Expect.equal(FixtureWorld.at(index, implicit, "case .slow, .fast", "slow"), "references Mode.slow inferred", "case list")
+            try Expect.equal(FixtureWorld.at(index, implicit, "return .fast", "fast"), "references Mode.fast inferred", "return type")
+            try Expect.equal(FixtureWorld.at(index, implicit, "all([.slow", "slow"), "references Mode.slow inferred", "array literal argument")
+            try Expect.equal(FixtureWorld.at(index, implicit, "Config(mode: .slow)", "slow"), "references Mode.slow inferred", "memberwise argument")
+            try Expect.equal(FixtureWorld.at(index, implicit, "if case .slow = m", "slow"), "references Mode.slow inferred", "if case")
+            try Expect.equal(FixtureWorld.at(index, implicit, "list.append(.slow)", "slow"), "references Mode.slow inferred", "array method argument")
+            try Expect.equal(FixtureWorld.at(index, implicit, "[\"f\": .fast]", "fast"), "references Mode.fast inferred", "dictionary literal value")
+            try Expect.equal(FixtureWorld.at(index, implicit, "return b ? .fast", "fast"), "references Mode.fast inferred", "ternary in return")
+            try Expect.equal(FixtureWorld.at(index, implicit, "return [.slow]", "slow"), "references Mode.slow inferred", "array literal returned")
+            try Expect.equal(FixtureWorld.at(index, implicit, "c == .dot", "dot"), "references UInt8.dot inferred", "static on an extended external type")
+            try Expect.true(
+                FixtureWorld.at(index, implicit, "let x = .fast", "fast").contains("unresolved(implicit member)"),
+                "no context: listed, not resolved"
             )
             try Expect.equal(FixtureWorld.at(index, implicit, "run(.fast)", "run"), "calls run(_:) lexical", "free function")
             return []
@@ -222,6 +294,17 @@ enum ConstructFlows {
             let index = FixtureWorld.single(chains)
             try Expect.equal(FixtureWorld.at(index, chains, "facts.scopes[s].owner", "owner"), "references Scope.owner inferred", "member, subscript, member")
             try Expect.equal(FixtureWorld.at(index, chains, "_ = scope.owner", "owner"), "references Scope.owner inferred", "for-in element of a local's chain")
+            return []
+        },
+
+        TestFlow("construct-bindings", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(bindings)
+            try Expect.equal(FixtureWorld.at(index, bindings, "_ = item.name", "name"), "references Item.name inferred", "enumerated element")
+            try Expect.equal(FixtureWorld.at(index, bindings, "_ = spare.name", "name"), "references Item.name qualified", "guard let shorthand over a property")
+            try Expect.equal(FixtureWorld.at(index, bindings, "_ = extra.name", "name"), "references Item.name qualified", "if let shorthand over a parameter")
+            try Expect.equal(FixtureWorld.at(index, bindings, "Box(items: [.empty])", "empty"), "references Item.empty inferred", "argument of a declared init")
+            let calls = index.edges.filter { $0.name == "Box" && $0.relation == .calls }.compactMap { $0.target.map { index.symbols[$0].display } }
+            try Expect.equal(calls, ["Box", "Box.init(items:)"], "a constructor call reaches the type and its declared init")
             return []
         },
 

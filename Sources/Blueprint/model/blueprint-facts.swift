@@ -253,6 +253,26 @@ public extension Blueprint {
         case expression
     }
 
+    /// Where an implicit member (`.fast`, `.init(…)`) gets its type from.
+    enum Expectation: Sendable, Codable, Hashable {
+        /// An argument: the callee's occurrence (index in the file's
+        /// occurrences), the argument's position and label.
+        case argument(callee: Int, position: Int, label: String?)
+        /// The type of a value it is compared with, assigned to or matched
+        /// against: `a.kind == .x`, `mode = .x`, `x ?? .x`, `if case .x = v`.
+        case value([ChainStep])
+        /// The type annotation of the binding it initializes: `let t: [K: V] = …`.
+        case written(String)
+        /// A `case` label of `switch subject`.
+        case caseOf([ChainStep])
+        /// `return .x`: the enclosing function's return type.
+        case returned
+        /// An element of an array or set literal whose type is expected.
+        indirect case element(Expectation)
+        /// A value in a dictionary literal whose type is expected.
+        indirect case dictionaryValue(Expectation)
+    }
+
     /// One step of a value chain, read left to right.
     enum ChainStep: Sendable, Codable, Hashable {
         /// The head: a value, a type or a function name; `self`.
@@ -290,6 +310,8 @@ public extension Blueprint {
         /// Where each named argument label is written, for labels that name
         /// stored properties (memberwise initializers).
         public var labelSites: [LabelSite]?
+        /// For an implicit member: where its type comes from.
+        public var expectation: Expectation?
         public var scope: Int
         /// The symbol-level declaration the occurrence belongs to.
         public var context: Int?

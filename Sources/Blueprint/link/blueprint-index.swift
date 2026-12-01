@@ -153,6 +153,9 @@ private struct Linker {
     var edges: [Blueprint.Edge] = []
     var statistics = Blueprint.Statistics()
     var symbolByDeclaration: [[Int?]]
+    /// What each occurrence of the file being resolved points at, so an
+    /// argument can read its callee's parameters.
+    var occurrenceTargets: [Int?] = []
 
     /// Type-like symbols by full path ("Outer.Inner").
     var typesByPath: [String: [Int]] = [:]
@@ -276,14 +279,55 @@ private struct Linker {
 
     mutating func resolveOccurrences() {
         for (f, facts) in files.enumerated() {
-            for occurrence in facts.occurrences {
+            occurrenceTargets = Array(repeating: nil, count: facts.occurrences.count)
+            for (o, occurrence) in facts.occurrences.enumerated() {
                 let resolution = resolve(occurrence, file: f)
+                switch resolution {
+                case let .resolved(target, _), let .dispatch(target):
+                    occurrenceTargets[o] = target
+                default:
+                    break
+                }
                 record(resolution, for: occurrence, file: f)
                 if let sites = occurrence.labelSites, case let .resolved(target, _) = resolution {
                     recordMemberwiseLabels(sites, type: target, occurrence: occurrence, file: f)
                 }
+                if let labels = occurrence.callLabels, case let .resolved(target, _) = resolution {
+                    recordInitializerCall(type: target, labels: labels, occurrence: occurrence, file: f)
+                }
             }
         }
+    }
+
+    /// `Shelf(…)` calls one of Shelf's declared initializers: an edge to it
+    /// besides the one to the type, chosen by labels.
+    mutating func recordInitializerCall(
+        type: Int,
+        labels: [String],
+        occurrence: Blueprint.Occurrence,
+        file f: Int
+    ) {
+        guard symbols[type].kind.isNominalType, symbols[type].kind != .protocolType,
+              let inits = membersByPath[fullPath(type)]?["init"], !inits.isEmpty
+        else { return }
+        // Labels must fit even a lone init: one declared in an extension
+        // leaves the memberwise initializer in place.
+        let fitting = inits.filter { matches(symbol: $0, labels: labels, trailing: occurrence.trailingClosure) }
+        guard fitting.count == 1 else { return }
+        let initializer = fitting[0]
+        let kind: Blueprint.BasisKind = inits.count > 1 ? .labels : .lexical
+        var source: Int?
+        if let context = occurrence.context {
+            source = files[f].declarations[context].kind == .extension_
+                ? extensionTargets[f]?[context]
+                : symbolByDeclaration[f][context]
+        }
+        appendEdge(
+            source: source, target: initializer, candidates: [], relation: .calls,
+            basis: Blueprint.Basis(kind),
+            site: Blueprint.Site(path: files[f].path, line: occurrence.line, column: occurrence.column),
+            name: occurrence.name, file: f, context: occurrence.context
+        )
     }
 
     /// `Shelf(name: n)` with no initializer declared in `struct Shelf { }`
@@ -516,10 +560,18 @@ private struct Linker {
         switch occurrence.shape {
         case .implicitMember:
             // `.name` can only be a static member, an enum case or an initializer.
-            let candidates = memberCandidates(named: occurrence.name).filter {
-                let d = declaration(of: $0)
-                return d.isStatic || d.kind == .enumCase || d.kind == .initializer
+            if let expectation = occurrence.expectation,
+               let type = expectedType(expectation, for: occurrence, file: f),
+               let path = memberPath(of: type) {
+                let found = inheritedMembers(of: path, named: occurrence.name, file: f).filter(isImplicitMember)
+                if !found.isEmpty {
+                    let result = narrow(found, labels: labels, trailing: occurrence.trailingClosure, base: .inferred)
+                    if case .resolved = result {
+                        return result
+                    }
+                }
             }
+            let candidates = memberCandidates(named: occurrence.name).filter(isImplicitMember)
             return .unresolved("implicit member", candidates)
         case .member:
             guard let receiver = occurrence.receiver else {
@@ -906,7 +958,10 @@ private struct Linker {
         }
         var current: Int? = scope
         while let s = current {
-            if let local = locals[f][s]?[name] {
+            // `if let x {` over a property or parameter points back at the
+            // outer `x`: look past it.
+            if let local = locals[f][s]?[name],
+               !(facts.declarations[local].typeText == nil && facts.declarations[local].initializer == [.name(name)]) {
                 return declared(facts.declarations[local], file: f)
             }
             let sc = facts.scopes[s]
@@ -930,6 +985,131 @@ private struct Linker {
         }
         if let first = found.first {
             return declared(declaration(of: first), file: symbols[first].file)
+        }
+        return nil
+    }
+
+    // MARK: implicit members
+
+    func isImplicitMember(_ symbol: Int) -> Bool {
+        let d = declaration(of: symbol)
+        return d.isStatic || d.kind == .enumCase || d.kind == .initializer
+    }
+
+    /// The type an implicit member's context expects.
+    func expectedType(
+        _ expectation: Blueprint.Expectation,
+        for occurrence: Blueprint.Occurrence,
+        file f: Int
+    ) -> TypeRef? {
+        switch expectation {
+        case let .value(steps), let .caseOf(steps):
+            return chainType(steps, file: f, scope: occurrence.scope, context: occurrence.context)
+        case .returned:
+            return returnType(for: occurrence, file: f)
+        case let .written(text):
+            return TypeRef(text: text, file: f, scope: occurrence.scope)
+        case let .argument(callee, position, label):
+            guard callee < occurrenceTargets.count else { return nil }
+            let call = files[f].occurrences[callee]
+            if let target = occurrenceTargets[callee] {
+                return parameterType(of: target, position: position, label: label, callLabels: call.callLabels ?? [])
+            }
+            return collectionArgument(call, position: position, file: f)
+        case let .element(outer):
+            guard let collection = expectedType(outer, for: occurrence, file: f) else { return nil }
+            if collection.text.hasSuffix("...") {
+                return collection.with(String(collection.text.dropLast(3)))
+            }
+            return Self.elementType(of: collection.text).map(collection.with)
+        case let .dictionaryValue(outer):
+            guard let dictionary = expectedType(outer, for: occurrence, file: f),
+                  let (_, value) = Self.dictionaryTypes(Self.unwrapped(dictionary.text))
+            else { return nil }
+            return dictionary.with(value)
+        }
+    }
+
+    /// `items.append(.x)`, `set.contains(.x)`: the element type of a typed
+    /// collection receiver.
+    func collectionArgument(_ call: Blueprint.Occurrence, position: Int, file f: Int) -> TypeRef? {
+        guard position == 0, ["append", "insert", "contains", "firstIndex", "lastIndex", "remove", "removeAll"].contains(call.name)
+        else { return nil }
+        let collection: TypeRef?
+        switch call.receiver {
+        case let .name(name)?:
+            collection = valueType(of: name, file: f, scope: call.scope, context: call.context)?.type
+        case let .chain(steps)?:
+            collection = chainType(steps, file: f, scope: call.scope, context: call.context)
+        default:
+            collection = nil
+        }
+        guard let collection else { return nil }
+        return Self.elementType(of: collection.text).map(collection.with)
+    }
+
+    /// The return type of the function a `return` sits in, unless a closure
+    /// lies between them.
+    func returnType(for occurrence: Blueprint.Occurrence, file f: Int) -> TypeRef? {
+        let facts = files[f]
+        var current: Int? = occurrence.scope
+        while let s = current {
+            let sc = facts.scopes[s]
+            if sc.kind == .closure {
+                return nil
+            }
+            if let owner = sc.owner, sc.kind == .function || sc.kind == .accessor {
+                let d = facts.declarations[owner]
+                guard let text = d.typeText else { return nil }
+                return TypeRef(text: text, file: f, scope: d.scope)
+            }
+            current = sc.parent
+        }
+        return nil
+    }
+
+    /// The written type of the parameter an argument binds to.
+    func parameterType(
+        of callee: Int,
+        position: Int,
+        label: String?,
+        callLabels: [String]
+    ) -> TypeRef? {
+        var target = callee
+        var d = declaration(of: target)
+        if d.kind.isNominalType {
+            // `Type(…)`: a declared initializer, or the memberwise one.
+            let path = fullPath(target)
+            let inits = (membersByPath[path]?["init"] ?? []).filter { matches(symbol: $0, labels: callLabels, trailing: false) }
+            if inits.count == 1 {
+                target = inits[0]
+                d = declaration(of: target)
+            } else if inits.isEmpty, d.kind == .structure, let label {
+                let stored = (membersByPath[path]?[label] ?? []).filter {
+                    let m = declaration(of: $0)
+                    return (m.kind == .variable || m.kind == .constant) && !m.isStatic
+                }
+                guard stored.count == 1, let text = declaration(of: stored[0]).typeText else { return nil }
+                return TypeRef(text: text, file: symbols[stored[0]].file, scope: declaration(of: stored[0]).scope)
+            } else {
+                return nil
+            }
+        }
+        guard d.kind.isCallable else { return nil }
+        // Align the call's labels with the parameters, skipping defaulted ones.
+        var argument = 0
+        for parameter in d.parameters {
+            guard argument < callLabels.count else { return nil }
+            if callLabels[argument] == parameter.label {
+                if argument == position {
+                    guard parameter.label == (label ?? "_") else { return nil }
+                    let cleaned = parameter.type.replacingOccurrences(of: "inout ", with: "")
+                    return TypeRef(text: cleaned, file: symbols[target].file, scope: d.body ?? d.scope)
+                }
+                argument += 1
+            } else if !parameter.hasDefault {
+                return nil
+            }
         }
         return nil
     }
@@ -996,6 +1176,17 @@ private struct Linker {
         return TypeRef(text: fullPath(type), file: symbols[type].file, scope: d.scope)
     }
 
+    /// The path members of `type` are filed under: its symbol's full path, or
+    /// for a type declared elsewhere (`UInt8`) that this package extends, its
+    /// name.
+    func memberPath(of type: TypeRef) -> String? {
+        if let owner = resolve(type) {
+            return fullPath(owner)
+        }
+        guard let name = Self.normalizedTypeName(Self.unwrapped(type.text)), membersByPath[name] != nil else { return nil }
+        return name
+    }
+
     /// The type symbol a reference names, resolved where it was written.
     func resolve(_ type: TypeRef) -> Int? {
         guard let typeName = Self.normalizedTypeName(Self.unwrapped(type.text)) else { return nil }
@@ -1042,8 +1233,7 @@ private struct Linker {
                 return nil
             }
         }
-        guard let owner = resolve(type) else { return nil }
-        let path = fullPath(owner)
+        guard let path = memberPath(of: type) else { return nil }
         if let nested = typesByPath[path + "." + name]?.first {
             return typeRef(of: nested)
         }
@@ -1089,8 +1279,8 @@ private struct Linker {
         if let (_, value) = Self.dictionaryTypes(bare) {
             return type.with(value + "?")
         }
-        guard let owner = resolve(type) else { return nil }
-        let found = inheritedMembers(of: fullPath(owner), named: "subscript", file: type.file)
+        guard let path = memberPath(of: type) else { return nil }
+        let found = inheritedMembers(of: path, named: "subscript", file: type.file)
         guard found.count == 1 else { return nil }
         return resultType(of: found[0], called: true, depth: 0)
     }

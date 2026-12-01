@@ -68,6 +68,8 @@ private struct Walker {
     var i = 0
     var scopeStack: [Int] = [0]
     var groupStack: [UInt8] = []
+    /// Occurrence index by name token, so an argument can name its callee.
+    var occurrenceAtToken: [Int: Int] = [:]
     var groupBase: [Int] = [0]
     var atHead = true
     var pendingBody: PendingBody?
@@ -370,6 +372,12 @@ private struct Walker {
             i += 1
             return
         }
+        // After a dot a keyword is a member name: `.init(…)`, `.public`, `.default`.
+        if profile.keywords.contains(name), isPunct(i - 1, .dot), name != "self", name != "Type", name != "Protocol" {
+            recordOccurrence(at: i, hint: .bare)
+            i += 1
+            return
+        }
         if profile.keywords.contains(name) {
             if profile.controlKeywords.contains(name) {
                 pendingBody = PendingBody(kind: .control, owner: nil, level: groupStack.count)
@@ -414,6 +422,19 @@ private struct Walker {
         facts.declarations.append(d)
     }
 
+    /// The latest local named `name` visible from the current scope.
+    func visibleLocal(named name: String) -> Int? {
+        var chain: Set<Int> = []
+        var current: Int? = currentScope
+        while let s = current {
+            chain.insert(s)
+            current = facts.scopes[s].parent
+        }
+        return facts.declarations.indices.last {
+            facts.declarations[$0].isLocal && facts.declarations[$0].name == name && chain.contains(facts.declarations[$0].scope)
+        }
+    }
+
     mutating func declarePatternLocals() {
         let start = i + 1
         var n = start
@@ -439,9 +460,17 @@ private struct Walker {
                 let end = findTypeEnd(from: n + 2, stops: [.brace, .newline, .equals, .comma])
                 typeText = joinTokens(from: n + 2, to: end)
             }
-            addLocal(text(n), at: n, typeText: typeText)
+            let name = text(n)
+            let shorthand = typeText == nil
+                && (isPunct(n + 1, .comma) || isPunct(n + 1, .openBrace) || isNewline(n + 1) || (isIdent(n + 1) && text(n + 1) == "else"))
+            // `if let x {`: the same value, unwrapped; copy what the shadowed local knows.
+            let shadowed = shorthand ? visibleLocal(named: name) : nil
+            addLocal(name, at: n, typeText: typeText ?? shadowed.flatMap { facts.declarations[$0].typeText })
+            let declared = facts.declarations.count - 1
             if typeText == nil, isOp(n + 1, "="), let steps = chain(startingAt: n + 2, braceEnds: true) {
-                facts.declarations[facts.declarations.count - 1].initializer = steps
+                facts.declarations[declared].initializer = steps
+            } else if shorthand {
+                facts.declarations[declared].initializer = shadowed.map { facts.declarations[$0].initializer } ?? [.name(name)]
             }
             i = n + 1
             return
@@ -472,6 +501,17 @@ private struct Walker {
                     if declared >= 0, facts.declarations[declared].isLocal, isIdent(i + 1), declared == lastForLocal(from: i + 1, to: k),
                        let steps = chain(startingAt: k + 1, braceEnds: true) {
                         facts.declarations[declared].initializer = steps + [.element]
+                    }
+                    // `for (i, x) in a.enumerated() {`: i is the offset, x an element of a.
+                    if isPunct(i + 1, .openParen), isIdent(i + 2), isPunct(i + 3, .comma), isIdent(i + 4),
+                       isPunct(i + 5, .closeParen), k == i + 6,
+                       let steps = chain(startingAt: k + 1, braceEnds: true), steps.count >= 3,
+                       steps[steps.count - 2] == .member("enumerated"), steps[steps.count - 1] == .call([]) {
+                        let element = facts.declarations.count - 1
+                        if element >= 1, facts.declarations[element].name == text(i + 4), facts.declarations[element - 1].name == text(i + 2) {
+                            facts.declarations[element].initializer = Array(steps.dropLast(2)) + [.element]
+                            facts.declarations[element - 1].typeText = "Int"
+                        }
                     }
                     break
                 }
@@ -561,7 +601,10 @@ private struct Walker {
             while r >= 0, tokens[r].kind == .newline {
                 r -= 1
             }
-            while r >= 0, tokens[r].kind == .op, text(r).allSatisfy({ $0 == "?" || $0 == "!" }) {
+            // `a?.b`, `a!.b`: postfix only when the mark touches both sides;
+            // `c ? .x : .y` is a conditional.
+            while r >= 1, tokens[r].kind == .op, text(r).allSatisfy({ $0 == "?" || $0 == "!" }),
+                  tokens[r - 1].end == tokens[r].start, tokens[r].end == tokens[r + 1].start {
                 r -= 1
             }
             if r < 0 {
@@ -648,16 +691,305 @@ private struct Walker {
                 column: Int(tokens[k].column)
             )
         )
+        let index = facts.occurrences.count - 1
         if !labelSites.isEmpty {
-            facts.occurrences[facts.occurrences.count - 1].labelSites = labelSites
+            facts.occurrences[index].labelSites = labelSites
         }
-        return facts.occurrences.count - 1
+        if shape == .implicitMember {
+            facts.occurrences[index].expectation = expectation(forImplicitAt: k)
+        }
+        occurrenceAtToken[k] = index
+        return index
+    }
+
+    // MARK: implicit members
+
+    /// Where the implicit member named at token `k` (after its dot) takes its
+    /// type from, read from the tokens around it.
+    func expectation(forImplicitAt k: Int) -> Blueprint.Expectation? {
+        var p = k - 2
+        while p >= 0, isNewline(p) {
+            p -= 1
+        }
+        guard p >= 0 else { return nil }
+        if isIdent(p), text(p) == "case" {
+            return caseExpectation(caseAt: p, member: k)
+        }
+        if isIdent(p), text(p) == "let" || text(p) == "var" {
+            // `case let .a(x)`, `case let .a(x), let .b(x)`
+            if isIdent(p - 1), text(p - 1) == "case" {
+                return caseExpectation(caseAt: p - 1, member: k)
+            }
+            if isPunct(p - 1, .comma), let caseAt = caseKeyword(before: p - 1) {
+                return caseExpectation(caseAt: caseAt, member: k)
+            }
+            return nil
+        }
+        return expectation(forValueAt: k - 1, before: p)
+    }
+
+    /// The expectation for a value starting at token `start` (an implicit
+    /// member's dot, or a literal's `[`), whose previous token is `p`.
+    func expectation(forValueAt start: Int, before p: Int) -> Blueprint.Expectation? {
+        if tokens[p].kind == .op {
+            switch text(p) {
+            case "==", "!=", "=", "??", "~=", "+=":
+                if text(p) == "=", let type = annotation(before: p) {
+                    return .written(type)
+                }
+                var l = p - 1
+                while l >= 0, isNewline(l) {
+                    l -= 1
+                }
+                return chain(endingAt: l, minimum: 1).map { .value($0) }
+            case "?":
+                return ternary(before: p)
+            default:
+                return nil
+            }
+        }
+        if isIdent(p), text(p) == "return" {
+            return .returned
+        }
+        guard let (opener, _) = enclosingOpener(before: start) else { return nil }
+        let c = bytes[Int(tokens[opener].start)]
+        if c == .openBrace {
+            // `case .a, .b:` continues a case list.
+            if isPunct(p, .comma), let caseAt = caseKeyword(before: p) {
+                return caseExpectation(caseAt: caseAt, member: start + 1)
+            }
+            // `cond ? .a : .b` at statement level.
+            if isPunct(p, .colon) {
+                return ternary(before: p)
+            }
+            return nil
+        }
+        if c == .openBracket {
+            // A literal, not a subscript: nothing subscriptable right before it.
+            let subscripted = (isIdent(opener - 1) && !profile.keywords.contains(text(opener - 1)))
+                || isPunct(opener - 1, .closeParen) || isPunct(opener - 1, .closeBracket)
+            guard opener > 0, !subscripted else {
+                return nil
+            }
+            var q = opener - 1
+            while q >= 0, isNewline(q) {
+                q -= 1
+            }
+            guard q >= 0, let outer = expectation(forValueAt: opener, before: q) else { return nil }
+            if isPunct(p, .colon) {
+                return .dictionaryValue(outer)
+            }
+            return isPunct(p, .openBracket) || isPunct(p, .comma) ? .element(outer) : nil
+        }
+        if isPunct(p, .colon), !(isIdent(p - 1) && (isPunct(p - 2, .openParen) || isPunct(p - 2, .comma) || isNewline(p - 2))) {
+            return ternary(before: p)
+        }
+        return argument(at: start)
+    }
+
+    /// `let name: Type =`: the annotation before the `=` at `eq`, if any.
+    func annotation(before eq: Int) -> String? {
+        var depth = 0
+        var j = eq - 1
+        let limit = max(0, eq - 80)
+        while j >= limit {
+            if tokens[j].kind == .punctuation {
+                switch bytes[Int(tokens[j].start)] {
+                case .closeParen, .closeBracket:
+                    depth += 1
+                case .openParen, .openBracket:
+                    if depth == 0 {
+                        return nil
+                    }
+                    depth -= 1
+                case .colon where depth == 0:
+                    guard isIdent(j - 1), isIdent(j - 2), ["let", "var"].contains(text(j - 2)) else { return nil }
+                    return joinTokens(from: j + 1, to: eq).trimmingSpaces()
+                case .openBrace, .closeBrace:
+                    return nil
+                case .comma where depth == 0:
+                    return nil
+                default:
+                    break
+                }
+            } else if isNewline(j), depth == 0 {
+                return nil
+            }
+            j -= 1
+        }
+        return nil
+    }
+
+    /// `x ? .a : .b`: the whole conditional's context, found by walking back
+    /// to the start of the expression.
+    func ternary(before p: Int) -> Blueprint.Expectation? {
+        var depth = 0
+        var j = p - 1
+        var sawQuestion = isOp(p, "?")
+        let limit = max(0, p - 200)
+        while j >= limit {
+            if tokens[j].kind == .punctuation {
+                switch bytes[Int(tokens[j].start)] {
+                case .closeParen, .closeBracket, .closeBrace:
+                    depth += 1
+                case .openParen, .openBracket, .openBrace:
+                    if depth == 0 {
+                        return nil
+                    }
+                    depth -= 1
+                case .comma where depth == 0:
+                    return nil
+                default:
+                    break
+                }
+            } else if depth == 0 {
+                if isOp(j, "?") {
+                    sawQuestion = true
+                } else if isNewline(j) {
+                    return nil
+                } else if sawQuestion, isIdent(j), text(j) == "return" {
+                    return .returned
+                } else if sawQuestion, tokens[j].kind == .op, text(j) == "=" {
+                    var l = j - 1
+                    while l >= 0, isNewline(l) {
+                        l -= 1
+                    }
+                    return chain(endingAt: l, minimum: 1).map { .value($0) }
+                }
+            }
+            j -= 1
+        }
+        return nil
+    }
+
+    /// The argument that starts at token `start` (the member's dot, or a `[`),
+    /// when its innermost group is a call's parentheses.
+    func argument(at start: Int) -> Blueprint.Expectation? {
+        guard let (opener, commas) = enclosingOpener(before: start), isPunct(opener, .openParen), opener > 0,
+              let callee = occurrenceAtToken[opener - 1]
+        else { return nil }
+        var p = start - 1
+        while p >= 0, isNewline(p) {
+            p -= 1
+        }
+        var label: String?
+        if isPunct(p, .colon) {
+            guard isIdent(p - 1), isPunct(p - 2, .openParen) || isPunct(p - 2, .comma) || isNewline(p - 2) else { return nil }
+            label = text(p - 1)
+        } else if !(isPunct(p, .openParen) || isPunct(p, .comma)) {
+            return nil
+        }
+        return .argument(callee: callee, position: commas, label: label)
+    }
+
+    /// The innermost unclosed `(`, `[` or `{` before token `k`, and how many
+    /// commas sit directly inside it before `k`. Bounded.
+    func enclosingOpener(before k: Int) -> (Int, Int)? {
+        var depth = 0
+        var commas = 0
+        var j = k - 1
+        let limit = max(0, k - 4000)
+        while j >= limit {
+            if tokens[j].kind == .punctuation {
+                switch bytes[Int(tokens[j].start)] {
+                case .closeParen, .closeBracket, .closeBrace:
+                    depth += 1
+                case .openParen, .openBracket, .openBrace:
+                    if depth == 0 {
+                        return (j, commas)
+                    }
+                    depth -= 1
+                case .comma where depth == 0:
+                    commas += 1
+                default:
+                    break
+                }
+            }
+            j -= 1
+        }
+        return nil
+    }
+
+    /// The `case` keyword a case list continues from, scanning back over
+    /// `.a, .b(…),` within the statement.
+    func caseKeyword(before p: Int) -> Int? {
+        var depth = 0
+        var j = p
+        let limit = max(0, p - 400)
+        while j >= limit {
+            if tokens[j].kind == .punctuation {
+                switch bytes[Int(tokens[j].start)] {
+                case .closeParen, .closeBracket:
+                    depth += 1
+                case .openParen, .openBracket:
+                    depth -= 1
+                case .openBrace, .closeBrace:
+                    return nil
+                default:
+                    break
+                }
+            }
+            if depth == 0, isIdent(j) {
+                let w = text(j)
+                if w == "case" {
+                    return j
+                }
+                if profile.keywords.contains(w), w != "let", w != "var" {
+                    return nil
+                }
+            }
+            if depth == 0, isNewline(j), j > 0, !isPunct(j - 1, .comma) {
+                return nil
+            }
+            j -= 1
+        }
+        return nil
+    }
+
+    /// `case .x` in `switch subject { }`, or `if case .x = value`.
+    func caseExpectation(caseAt c: Int, member k: Int) -> Blueprint.Expectation? {
+        var before = c - 1
+        while before >= 0, isNewline(before) {
+            before -= 1
+        }
+        if before >= 0, (isIdent(before) && ["if", "guard", "while", "for"].contains(text(before))) || isPunct(before, .comma) {
+            // `if case .x = value`: the value after `=` at this depth.
+            var j = k + 1
+            var depth = 0
+            while j < count, !isNewline(j) || depth > 0 {
+                if isPunct(j, .openParen) || isPunct(j, .openBracket) {
+                    depth += 1
+                } else if isPunct(j, .closeParen) || isPunct(j, .closeBracket) {
+                    depth -= 1
+                } else if depth == 0, isPunct(j, .openBrace) {
+                    return nil
+                } else if depth == 0, isOp(j, "=") {
+                    return chain(startingAt: j + 1, braceEnds: true).map { .value($0) }
+                }
+                j += 1
+            }
+            return nil
+        }
+        // The switch body's brace, then `switch subject` before it.
+        guard let (opener, _) = enclosingOpener(before: c), isPunct(opener, .openBrace) else { return nil }
+        var s = opener - 1
+        let limit = max(0, opener - 200)
+        while s >= limit, !(isIdent(s) && text(s) == "switch") {
+            if isPunct(s, .closeBrace) || isPunct(s, .openBrace) {
+                return nil
+            }
+            s -= 1
+        }
+        guard s >= limit else { return nil }
+        return chain(startingAt: s + 1, braceEnds: true).map { .caseOf($0) }
     }
 
     // MARK: chains
 
+    /// `?` or `!` written against the value before it: `a?`, `b!`.
     func isPostfixUnwrap(_ k: Int) -> Bool {
-        k >= 0 && k < count && tokens[k].kind == .op && text(k).allSatisfy { $0 == "?" || $0 == "!" }
+        k >= 1 && k < count && tokens[k].kind == .op && text(k).allSatisfy { $0 == "?" || $0 == "!" }
+            && tokens[k - 1].end == tokens[k].start
     }
 
     /// Index of the opener matching the closer at `close`, or nil.
@@ -686,7 +1018,7 @@ private struct Walker {
     /// The value chain ending at token `end`, read backwards:
     /// `facts.scopes[s].owner` → name, member, subscript, member.
     /// Nil when it starts at anything but a name (a literal, a closure, a group).
-    func chain(endingAt end: Int) -> [Blueprint.ChainStep]? {
+    func chain(endingAt end: Int, minimum: Int = 2) -> [Blueprint.ChainStep]? {
         var reversed: [Blueprint.ChainStep] = []
         var k = end
         while k >= 0 {
@@ -726,7 +1058,7 @@ private struct Walker {
                 return nil
             }
             reversed.append(.name(word))
-            return reversed.count >= 2 ? reversed.reversed() : nil
+            return reversed.count >= minimum ? reversed.reversed() : nil
         }
         return nil
     }
