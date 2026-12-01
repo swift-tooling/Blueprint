@@ -227,6 +227,15 @@ public enum BlueprintViews {
         )
     }
 
+    /// Only the graph: for a small map beside other views.
+    public static func map(_ view: NeighbourhoodView) throws -> ReportDocument {
+        let full = try neighbourhood(view)
+        return try ReportDocument(title: full.title, datasets: [], blocks: full.blocks.filter {
+            if case .graph = $0 { return true }
+            return false
+        })
+    }
+
     public static func neighbourhood(_ hood: Blueprint.Neighbourhood) throws -> ReportDocument {
         try neighbourhood(NeighbourhoodView(hood))
     }

@@ -15,6 +15,7 @@ enum BlueprintCommand: ArgumentCommand {
             FindCommand.self,
             OutlineCommand.self,
             ExpandCommand.self,
+                ExploreCommand.self,
             StatsCommand.self,
         ]
     }

@@ -12,5 +12,5 @@ struct BlueprintTestFlowsMain {
 enum BlueprintTestSuite: TestFlowRegistry {
     static let title = "Blueprint"
 
-    static let flows: [TestFlow] = SampleWorldFlows.flows + ConstructFlows.flows + QueryFlows.flows + ProjectionFlows.flows
+    static let flows: [TestFlow] = SampleWorldFlows.flows + ConstructFlows.flows + QueryFlows.flows + ProjectionFlows.flows + ExplorationFlows.flows
 }
