@@ -420,6 +420,18 @@ private struct Walker {
     }
 
     mutating func handleIdentifier() {
+        // `if a,\n let x {`: a condition continued on a new line binds a pattern.
+        if text(i) == "let" || text(i) == "var" {
+            var p = i - 1
+            while p >= 0, isNewline(p) {
+                p -= 1
+            }
+            if p >= 0, isPunct(p, .comma), statementIsCondition(before: p) {
+                atHead = false
+                declarePatternLocals()
+                return
+            }
+        }
         if atHead, atGroupBase {
             atHead = false
             if parseStatementHead() {
@@ -428,7 +440,7 @@ private struct Walker {
         }
         atHead = false
         let name = text(i)
-        if facts.scopes[currentScope].kind == .accessor, profile.accessorWords.contains(name) {
+        if facts.scopes[currentScope].kind == .accessor, profile.accessorWords.contains(name), !isPunct(i - 1, .dot) {
             i += 1
             return
         }
@@ -459,6 +471,35 @@ private struct Walker {
         }
         recordOccurrence(at: i, hint: .bare)
         i += 1
+    }
+
+    /// Whether the statement holding token `p` starts with `if`, `guard` or
+    /// `while` (a condition list), scanning back over its lines.
+    func statementIsCondition(before p: Int) -> Bool {
+        var depth = 0
+        var j = p
+        let limit = max(0, p - 400)
+        while j >= limit {
+            if isPunct(j, .closeParen) || isPunct(j, .closeBracket) || isPunct(j, .closeBrace) {
+                depth += 1
+            } else if isPunct(j, .openParen) || isPunct(j, .openBracket) || isPunct(j, .openBrace) {
+                if depth == 0 {
+                    return false
+                }
+                depth -= 1
+            } else if depth == 0, isIdent(j), ["if", "guard", "while"].contains(text(j)) {
+                return true
+            } else if depth == 0, isNewline(j), j > 0, !isPunct(j - 1, .comma) {
+                // A line not ending in a comma starts the statement.
+                var k = j + 1
+                while k < count, isNewline(k) {
+                    k += 1
+                }
+                return isIdent(k) && ["if", "guard", "while"].contains(text(k))
+            }
+            j -= 1
+        }
+        return false
     }
 
     func isArgumentLabel(_ k: Int) -> Bool {

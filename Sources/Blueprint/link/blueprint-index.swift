@@ -1576,6 +1576,9 @@ private struct Linker {
                     current = nested
                 } else if path.split(separator: ".").last.map(String.init) == first, let own = typesByPath[path]?.first {
                     current = own
+                } else if let inherited = (supertypes[path] ?? []).lazy.compactMap({ self.typesByPath[self.fullPath($0) + "." + first]?.first }).first {
+                    // An associated type or nested type of a protocol or superclass.
+                    current = inherited
                 }
             }
             scopeCursor = facts.scopes[s].parent

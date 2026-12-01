@@ -219,6 +219,23 @@ enum ConstructFlows {
             V.parts()
         }
     }
+    struct Parser { init(_ body: (String) -> Int) {} }
+    protocol Providing { associatedtype Payload }
+    protocol Parsed: Providing {
+        init(payload: Payload)
+    }
+    struct Box {
+        var handler: Int?
+        static var parser: Parser {
+            .init { raw in 0 }
+        }
+        func go(flag: Bool) {
+            if flag,
+               let handler {
+                _ = handler
+            }
+        }
+    }
     """
 
     static let dsl = """
@@ -455,6 +472,9 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, protocols, "let value = value()", "value"), "calls Runner.value() lexical", "a binding is not visible in its own initializer")
             try Expect.equal(FixtureWorld.at(index, protocols, "root.parts()", "parts"), "calls Command.parts() dispatch", "a metatype receiver")
             try Expect.equal(FixtureWorld.at(index, protocols, "V.parts()", "parts"), "calls Command.parts() dispatch", "a where-clause constraint")
+            try Expect.equal(FixtureWorld.at(index, protocols, "init(payload: Payload)", "Payload"), "references Providing.Payload lexical", "an inherited associated type")
+            try Expect.equal(FixtureWorld.at(index, protocols, ".init { raw in 0 }", "init"), "calls Parser.init(_:) inferred", ".init in a getter")
+            try Expect.equal(FixtureWorld.at(index, protocols, "let handler {", "handler"), "references Box.handler lexical", "a condition list continued on a new line")
             return []
         },
 
