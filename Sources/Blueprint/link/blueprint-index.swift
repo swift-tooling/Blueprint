@@ -1321,10 +1321,11 @@ private struct Linker {
                 i += 1
             }
         } else if case let .call(labels)? = steps[safe: i] {
-            if case let .resolved(callee, _) = resolveBare(
-                head, file: f, scope: scope, context: context, labels: labels, trailing: false
-            ) {
+            let resolution = resolveBare(head, file: f, scope: scope, context: context, labels: labels, trailing: false)
+            if case let .resolved(callee, _) = resolution {
                 current = resultType(of: callee, called: true, depth: depth)
+            } else if case let .candidates(ids) = resolution, let common = commonResult(of: ids, called: true, depth: depth) {
+                current = common
             } else if let value = valueType(of: head, file: f, scope: scope, context: context, depth: depth + 1),
                       let result = Self.functionResult(value.type.text) {
                 // `build()` with `build: () throws -> [X]`.
@@ -1483,9 +1484,22 @@ private struct Linker {
         switch narrow(found, labels: labels, trailing: false, base: .inferred) {
         case let .resolved(member, _), let .dispatch(member):
             return resultType(of: member, called: labels != nil, depth: depth)
+        case let .candidates(ids):
+            return commonResult(of: ids, called: labels != nil, depth: depth)
         default:
             return nil
         }
+    }
+
+    /// Overloads the call cannot tell apart, when they all yield the same
+    /// written type: `search(probes:in:)` for different generic sources.
+    func commonResult(of ids: [Int], called: Bool, depth: Int) -> TypeRef? {
+        let results = ids.compactMap { resultType(of: $0, called: called, depth: depth) }
+        guard results.count == ids.count, let first = results.first,
+              let name = Self.normalizedTypeName(Self.unwrapped(first.text)),
+              results.allSatisfy({ Self.normalizedTypeName(Self.unwrapped($0.text)) == name && resolve($0) == resolve(first) })
+        else { return nil }
+        return first
     }
 
     /// What using a symbol yields: a property's type, a function's return
@@ -1500,10 +1514,18 @@ private struct Linker {
             return typeRef(of: owner)
         case .function, .subscript_:
             guard called || d.kind == .subscript_ else { return nil }
-            return here.with(d.typeText ?? "Void")
+            let text = d.typeText ?? "Void"
+            // `-> Self`: the declaring type (an extension's target included).
+            if Self.unwrapped(text) == "Self", !s.ownerPath.isEmpty, let owner = typesByPath[s.ownerPath]?.first {
+                return typeRef(of: owner)
+            }
+            return here.with(text)
         case .variable, .constant:
             guard !called else { return nil }
             if let text = d.typeText ?? d.inferredType {
+                if Self.unwrapped(text) == "Self", !s.ownerPath.isEmpty, let owner = typesByPath[s.ownerPath]?.first {
+                    return typeRef(of: owner)
+                }
                 return here.with(text)
             }
             guard let steps = d.initializer else { return nil }

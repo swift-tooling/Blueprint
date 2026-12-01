@@ -197,9 +197,12 @@ enum Audit {
         symbols: [Blueprint.Symbol],
         text: inout SourceText
     ) async throws {
-        let probe = symbols.max {
-            index.incomingEdges(of: $0.id).count < index.incomingEdges(of: $1.id).count
-        }!
+        // The symbol with the most certain incoming edges: SourceKit lists
+        // references to it once the index is ready.
+        func certain(_ symbol: Blueprint.Symbol) -> Int {
+            index.incomingEdges(of: symbol.id).filter { $0.target == symbol.id && $0.basis.kind.isCertainSite }.count
+        }
+        let probe = symbols.max { certain($0) < certain($1) }!
         let site = try text.site(.init(path: probe.path, line: probe.line, column: probe.column))
         for _ in 0..<10 {
             try? await semantic.synchronizeIndex(timeoutSeconds: 120)
