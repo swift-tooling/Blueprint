@@ -787,6 +787,17 @@ private struct Walker {
             k += 1
         }
         guard let end = inIndex else { return }
+        // `{ x -> Node in`: the closure's written result type.
+        var arrow = end - 1
+        while arrow > i, !isOp(arrow, "->") {
+            arrow -= 1
+        }
+        if arrow > i, isOp(arrow, "->") {
+            let result = joinTokens(from: arrow + 1, to: end).trimmingSpaces()
+            if !result.isEmpty {
+                facts.scopes[currentScope].result = result
+            }
+        }
         var j = i
         if isPunct(j, .openBracket) {
             j = matchingClose(j) + 1

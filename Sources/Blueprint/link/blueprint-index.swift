@@ -1190,11 +1190,16 @@ private struct Linker {
         while let s = current {
             let sc = facts.scopes[s]
             if sc.kind == .closure {
-                return nil
+                // `{ x -> Node in … }`: a written result type.
+                return sc.result.map { TypeRef(text: $0, file: f, scope: s) }
             }
             if let owner = sc.owner, sc.kind == .function || sc.kind == .accessor {
                 let d = facts.declarations[owner]
                 guard let text = d.typeText else { return nil }
+                // `-> Self`: the enclosing type.
+                if Self.unwrapped(text) == "Self", let path = enclosingTypePath(file: f, scope: d.scope, context: owner) {
+                    return TypeRef(text: path, file: f, scope: d.scope)
+                }
                 return TypeRef(text: text, file: f, scope: d.scope)
             }
             current = sc.parent

@@ -20,6 +20,8 @@ public extension Blueprint {
         /// `xs.sorted { a, b in`): the chain each parameter position (`$0`,
         /// `$1`) takes its value from; nil where unknown.
         public var parameters: [[ChainStep]?]?
+        /// For a closure with a written result type: `{ x -> Node in`.
+        public var result: String?
 
         public init(
             kind: ScopeKind,
