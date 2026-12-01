@@ -55,6 +55,8 @@ enum Audit {
         var wrong: [Finding] = []
         /// SourceKit references not resolved to the symbol, by why.
         var missed: [String: [Finding]] = [:]
+        /// Matches found only at the byte column (SourceKit's UTF-8 index columns).
+        var byteColumns = 0
         var seconds = 0.0
 
         var resolved: Tally {
@@ -90,7 +92,12 @@ enum Audit {
 
         var edgesAt: [Site: [Blueprint.Edge]] = [:]
         for edge in index.edges where edge.site.path.hasPrefix("Sources/") {
-            edgesAt[try text.site(edge.site), default: []].append(edge)
+            let utf16 = try text.site(edge.site)
+            let bytes = Site(path: edge.site.path, line: edge.site.line, column: edge.site.column)
+            edgesAt[utf16, default: []].append(edge)
+            if bytes != utf16 {
+                edgesAt[bytes, default: []].append(edge)
+            }
         }
 
         let semantic = SwiftSemanticWorkspace(root: root)
@@ -110,23 +117,33 @@ enum Audit {
             expected.remove(declaration)
             report.references += expected.count
 
-            var edges: [(Site, Blueprint.BasisKind)] = []
+            // (UTF-16 site, byte-column site, basis)
+            var edges: [(Site, Site, Blueprint.BasisKind)] = []
             for edge in index.incomingEdges(of: symbol.id)
             where edge.target == symbol.id && edge.relation != .implements && edge.site.path.hasPrefix("Sources/") {
-                edges.append((try text.site(edge.site), edge.basis.kind))
+                let bytes = Site(path: edge.site.path, line: edge.site.line, column: edge.site.column)
+                edges.append((try text.site(edge.site), bytes, edge.basis.kind))
             }
             for site in planted[symbol.key] ?? [] {
-                edges.append((site, .lexical))
+                edges.append((site, site, .lexical))
             }
 
             var matched: Set<Site> = []
-            for (site, basis) in edges where basis.isCertainSite {
+            for (site, bytes, basis) in edges where basis.isCertainSite {
                 if expected.contains(site) {
                     report.bases[basis.rawValue, default: .init()].confirmed += 1
                     matched.insert(site)
+                } else if bytes != site, expected.contains(bytes) {
+                    // SourceKit reports index locations in files it has not
+                    // opened with UTF-8 columns, though LSP promises UTF-16.
+                    report.bases[basis.rawValue, default: .init()].confirmed += 1
+                    report.byteColumns += 1
+                    matched.insert(bytes)
                 } else {
                     report.bases[basis.rawValue, default: .init()].wrong += 1
-                    report.wrong.append(.init(symbol: symbol.key, site: site, detail: basis.rawValue))
+                    let sameLine = expected.filter { $0.path == site.path && $0.line == site.line }.map(\.column).sorted()
+                    let detail = sameLine.isEmpty ? basis.rawValue : "\(basis.rawValue); SourceKit on this line at \(sameLine)"
+                    report.wrong.append(.init(symbol: symbol.key, site: site, detail: detail))
                 }
             }
 

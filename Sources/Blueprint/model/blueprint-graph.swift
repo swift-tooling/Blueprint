@@ -60,6 +60,9 @@ public extension Blueprint {
         case qualified
         /// Overloads told apart by argument labels.
         case labels
+        /// The receiver's type is not written; it follows from declared types
+        /// along a chain: `let d = declaration(of: s); d.kind`, `symbols[i].name`.
+        case inferred
         /// A call to a protocol requirement; the conformer is decided at run time.
         case dispatch
         /// More than one declaration remains.
@@ -68,7 +71,7 @@ public extension Blueprint {
         case unresolved
 
         public var isResolved: Bool {
-            self == .lexical || self == .qualified || self == .labels
+            self == .lexical || self == .qualified || self == .labels || self == .inferred
         }
 
         public var isCertainSite: Bool {

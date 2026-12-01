@@ -415,7 +415,24 @@ private struct Walker {
     }
 
     mutating func declarePatternLocals() {
-        let n = i + 1
+        let start = i + 1
+        var n = start
+        // `case let .some(x)`, `case let Kind.pair(a, b)`: skip to the payload.
+        if isPunct(n, .dot) || (isIdent(n) && isPunct(n + 1, .dot)) {
+            var k = n
+            while isIdent(k) && isPunct(k + 1, .dot) {
+                k += 2
+            }
+            if isPunct(k, .dot), isIdent(k + 1) {
+                k += 2
+            }
+            while isPunct(k, .dot), isIdent(k + 1) {
+                k += 2
+            }
+            if isPunct(k, .openParen) {
+                n = k
+            }
+        }
         if isIdent(n), !profile.keywords.contains(text(n)) {
             var typeText: String?
             if isPunct(n + 1, .colon) {
@@ -423,6 +440,9 @@ private struct Walker {
                 typeText = joinTokens(from: n + 2, to: end)
             }
             addLocal(text(n), at: n, typeText: typeText)
+            if typeText == nil, isOp(n + 1, "="), let steps = chain(startingAt: n + 2, braceEnds: true) {
+                facts.declarations[facts.declarations.count - 1].initializer = steps
+            }
             i = n + 1
             return
         }
@@ -436,7 +456,8 @@ private struct Walker {
                 k += 1
             }
         }
-        i = n
+        // Walk the case name and payload again for their occurrences.
+        i = n == start ? n : start
     }
 
     mutating func declareForPattern() {
@@ -446,6 +467,12 @@ private struct Walker {
             if isIdent(k) {
                 let w = text(k)
                 if w == "in" {
+                    // `for x in a.b {`: x is one element of the chain's value.
+                    let declared = facts.declarations.count - 1
+                    if declared >= 0, facts.declarations[declared].isLocal, isIdent(i + 1), declared == lastForLocal(from: i + 1, to: k),
+                       let steps = chain(startingAt: k + 1, braceEnds: true) {
+                        facts.declarations[declared].initializer = steps + [.element]
+                    }
                     break
                 }
                 if !afterColon, !profile.keywords.contains(w) {
@@ -459,6 +486,16 @@ private struct Walker {
             k += 1
         }
         i += 1
+    }
+
+    /// The declaration index of the single name bound by `for x in`, or nil for patterns.
+    func lastForLocal(from start: Int, to inIndex: Int) -> Int? {
+        var names = 0
+        for k in start..<inIndex where isIdent(k) && !profile.keywords.contains(text(k)) {
+            names += 1
+        }
+        guard names == 1, isIdent(start), inIndex == start + 1 else { return nil }
+        return facts.declarations.count - 1
     }
 
     mutating func declareClosureParameters() {
@@ -577,14 +614,19 @@ private struct Walker {
                 case .newline:
                     shape = .implicitMember
                 }
+                if receiver == .expression, let steps = chain(endingAt: r) {
+                    receiver = .chain(steps)
+                }
             }
         }
 
         var labels: [String]?
+        var labelSites: [Blueprint.LabelSite] = []
         var trailing = false
         if isPunct(k + 1, .openParen) {
-            let (callLabels, close) = parseCallLabels(k + 1)
+            let (callLabels, sites, close) = parseCallLabels(k + 1)
             labels = callLabels
+            labelSites = sites
             if isPunct(close + 1, .openBrace), pendingBody == nil {
                 trailing = true
             }
@@ -606,7 +648,145 @@ private struct Walker {
                 column: Int(tokens[k].column)
             )
         )
+        if !labelSites.isEmpty {
+            facts.occurrences[facts.occurrences.count - 1].labelSites = labelSites
+        }
         return facts.occurrences.count - 1
+    }
+
+    // MARK: chains
+
+    func isPostfixUnwrap(_ k: Int) -> Bool {
+        k >= 0 && k < count && tokens[k].kind == .op && text(k).allSatisfy { $0 == "?" || $0 == "!" }
+    }
+
+    /// Index of the opener matching the closer at `close`, or nil.
+    func matchingOpen(_ close: Int) -> Int? {
+        var depth = 0
+        var k = close
+        while k >= 0 {
+            if tokens[k].kind == .punctuation {
+                switch bytes[Int(tokens[k].start)] {
+                case .closeParen, .closeBracket, .closeBrace:
+                    depth += 1
+                case .openParen, .openBracket, .openBrace:
+                    depth -= 1
+                    if depth == 0 {
+                        return k
+                    }
+                default:
+                    break
+                }
+            }
+            k -= 1
+        }
+        return nil
+    }
+
+    /// The value chain ending at token `end`, read backwards:
+    /// `facts.scopes[s].owner` → name, member, subscript, member.
+    /// Nil when it starts at anything but a name (a literal, a closure, a group).
+    func chain(endingAt end: Int) -> [Blueprint.ChainStep]? {
+        var reversed: [Blueprint.ChainStep] = []
+        var k = end
+        while k >= 0 {
+            while isPostfixUnwrap(k) {
+                k -= 1
+            }
+            guard k >= 0 else { return nil }
+            if isPunct(k, .closeParen) || isPunct(k, .closeBracket) {
+                guard let open = matchingOpen(k), open > 0 else { return nil }
+                let before = open - 1
+                guard isIdent(before) || isPunct(before, .closeParen) || isPunct(before, .closeBracket) || isPostfixUnwrap(before) else {
+                    return nil
+                }
+                if isPunct(k, .closeParen) {
+                    reversed.append(.call(parseCallLabels(open).0))
+                } else {
+                    reversed.append(.subscript_)
+                }
+                k = before
+                continue
+            }
+            guard isIdent(k) else { return nil }
+            let word = text(k)
+            var d = k - 1
+            while d >= 0, isNewline(d) {
+                d -= 1
+            }
+            if d >= 0, isPunct(d, .dot) {
+                reversed.append(.member(word))
+                k = d - 1
+                while k >= 0, isNewline(k) {
+                    k -= 1
+                }
+                continue
+            }
+            if word != "self", word != "Self", profile.keywords.contains(word) || word.hasPrefix("$") {
+                return nil
+            }
+            reversed.append(.name(word))
+            return reversed.count >= 2 ? reversed.reversed() : nil
+        }
+        return nil
+    }
+
+    /// The value chain starting at token `start` and running to the end of
+    /// the expression, or nil when the expression is anything but a chain.
+    /// `braceEnds`: an opening brace ends it (`if let x = a.b {`) instead of
+    /// starting a trailing closure.
+    func chain(startingAt start: Int, braceEnds: Bool) -> [Blueprint.ChainStep]? {
+        var k = start
+        while isIdent(k), text(k) == "try" || text(k) == "await" {
+            k += 1
+            if isPostfixUnwrap(k) {
+                k += 1
+            }
+        }
+        guard isIdent(k) else { return nil }
+        let head = text(k)
+        if head != "self", head != "Self", profile.keywords.contains(head) || head.hasPrefix("$") {
+            return nil
+        }
+        var steps: [Blueprint.ChainStep] = [.name(head)]
+        k += 1
+        while k < count {
+            if isPostfixUnwrap(k) {
+                k += 1
+                continue
+            }
+            if isPunct(k, .openParen) {
+                let (labels, _, close) = parseCallLabels(k)
+                steps.append(.call(labels))
+                k = close + 1
+                continue
+            }
+            if isPunct(k, .openBracket) {
+                steps.append(.subscript_)
+                k = matchingClose(k) + 1
+                continue
+            }
+            var n = k
+            while n < count, isNewline(n) {
+                n += 1
+            }
+            if isPunct(n, .dot), isIdent(n + 1) {
+                steps.append(.member(text(n + 1)))
+                k = n + 2
+                continue
+            }
+            break
+        }
+        guard k >= count
+            || isNewline(k)
+            || isPunct(k, .semicolon) || isPunct(k, .comma)
+            || isPunct(k, .closeParen) || isPunct(k, .closeBrace) || isPunct(k, .closeBracket)
+            || (braceEnds && isPunct(k, .openBrace))
+            || (isIdent(k) && (text(k) == "else" || text(k) == "where"))
+        else {
+            return nil
+        }
+        return steps
     }
 
     func dottedReceiver(endingAt r: Int) -> Blueprint.Receiver {
@@ -659,8 +839,9 @@ private struct Walker {
         return .expression
     }
 
-    func parseCallLabels(_ open: Int) -> ([String], Int) {
+    func parseCallLabels(_ open: Int) -> ([String], [Blueprint.LabelSite], Int) {
         var labels: [String] = []
+        var sites: [Blueprint.LabelSite] = []
         var depth = 0
         var k = open + 1
         var argumentStart = true
@@ -689,13 +870,14 @@ private struct Walker {
                 argumentStart = false
                 if t.kind == .identifier, isPunct(k + 1, .colon) {
                     labels.append(text(k))
+                    sites.append(.init(name: text(k), line: Int(t.line), column: Int(t.column)))
                 } else {
                     labels.append("_")
                 }
             }
             k += 1
         }
-        return (labels, k)
+        return (labels, sites, k)
     }
 
     // MARK: attributes
@@ -1334,6 +1516,10 @@ private struct Walker {
                     for d in declarations {
                         facts.declarations[d].inferredType = text(v)
                     }
+                }
+                if declarations.count == 1, facts.declarations[declarations[0]].typeText == nil,
+                   let steps = chain(startingAt: n + 1, braceEnds: false) {
+                    facts.declarations[declarations[0]].initializer = steps
                 }
                 break
             }

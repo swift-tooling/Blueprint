@@ -1,6 +1,7 @@
 import Blueprint
 import Foundation
 import TestFlows
+import Writers
 
 /// The audit runs SourceKit once over Blueprint's own `Sources/` (or the
 /// package at `BLUEPRINT_AUDIT_ROOT`); every flow reads that one report.
@@ -54,7 +55,9 @@ enum AuditFlows {
             let run = try await shared.value
             let report = run.report
             let wrong = report.wrong.filter { $0 != run.planted && !accepted($0) }
-            let resolvedWrong = wrong.filter { Blueprint.BasisKind(rawValue: $0.detail)?.isResolved == true }
+            let resolvedWrong = wrong.filter {
+                Blueprint.BasisKind(rawValue: String($0.detail.prefix { $0 != ";" }))?.isResolved == true
+            }
             let total = report.resolved.total - 1
             let precision = total == 0 ? 1 : Double(total - resolvedWrong.count) / Double(total)
 
@@ -65,6 +68,7 @@ enum AuditFlows {
                 .field("precision (resolved)", percent(precision)),
                 .field("recall (certain edges)", percent(report.recall)),
                 .field("seconds", String(format: "%.1f", report.seconds)),
+                .field("matched at byte column only", "\(report.byteColumns)"),
                 .section("bases", report.bases.sorted { $0.key < $1.key }.map { key, tally in
                     "\(key): \(tally.confirmed) confirmed, \(tally.wrong) not listed by SourceKit"
                 }),
@@ -74,6 +78,14 @@ enum AuditFlows {
             ]
             if !wrong.isEmpty {
                 diagnostics.append(.section("not listed by SourceKit", wrong.prefix(40).map(\.description)))
+            }
+            // BLUEPRINT_AUDIT_OUT=<file>: every finding, one per line, for working through them.
+            if let out = ProcessInfo.processInfo.environment["BLUEPRINT_AUDIT_OUT"], !out.isEmpty {
+                let lines = wrong.map { "wrong\t\($0)" }
+                    + report.missed.keys.sorted().flatMap { key in report.missed[key]!.map { "missed\t\($0)" } }
+                try FileWriter(URL(fileURLWithPath: (out as NSString).expandingTildeInPath))
+                    .write(lines.joined(separator: "\n") + "\n", options: .overwriteWithoutBackup)
+                diagnostics.append(.field("findings", out))
             }
             try Expect.true(precision >= gate, "precision \(percent(precision)) ≥ \(percent(gate))")
             return diagnostics

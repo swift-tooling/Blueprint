@@ -279,7 +279,49 @@ private struct Linker {
             for occurrence in facts.occurrences {
                 let resolution = resolve(occurrence, file: f)
                 record(resolution, for: occurrence, file: f)
+                if let sites = occurrence.labelSites, case let .resolved(target, _) = resolution {
+                    recordMemberwiseLabels(sites, type: target, occurrence: occurrence, file: f)
+                }
             }
+        }
+    }
+
+    /// `Shelf(name: n)` with no initializer declared in `struct Shelf { }`
+    /// calls the memberwise initializer: each label names a stored property.
+    mutating func recordMemberwiseLabels(
+        _ sites: [Blueprint.LabelSite],
+        type: Int,
+        occurrence: Blueprint.Occurrence,
+        file f: Int
+    ) {
+        guard symbols[type].kind == .structure else { return }
+        let path = fullPath(type)
+        let members = membersByPath[path] ?? [:]
+        let declaresInit = (members["init"] ?? []).contains { initializer in
+            let d = declaration(of: initializer)
+            guard let owner = files[symbols[initializer].file].scopes[d.scope].owner else { return false }
+            return files[symbols[initializer].file].declarations[owner].kind == .structure
+        }
+        guard !declaresInit else { return }
+        let facts = files[f]
+        var source: Int?
+        if let context = occurrence.context {
+            source = facts.declarations[context].kind == .extension_
+                ? extensionTargets[f]?[context]
+                : symbolByDeclaration[f][context]
+        }
+        for site in sites {
+            let stored = (members[site.name] ?? []).filter {
+                let d = declaration(of: $0)
+                return (d.kind == .variable || d.kind == .constant) && !d.isStatic
+            }
+            guard stored.count == 1 else { continue }
+            appendEdge(
+                source: source, target: stored[0], candidates: [], relation: .references,
+                basis: Blueprint.Basis(.qualified),
+                site: Blueprint.Site(path: facts.path, line: site.line, column: site.column),
+                name: site.name, file: f, context: occurrence.context
+            )
         }
     }
 
@@ -493,7 +535,8 @@ private struct Linker {
                 trailing: occurrence.trailingClosure
             )
         case .type, .inheritance, .extended, .attribute:
-            if let target = resolveType(occurrence.name, file: f, scope: occurrence.scope, context: occurrence.context) {
+            // The edge names what is spelled: a typealias, not what it stands for.
+            if let target = resolveType(occurrence.name, file: f, scope: occurrence.scope, context: occurrence.context, followingAlias: false) {
                 return .resolved(target, .lexical)
             }
             if isGenericParameter(occurrence.name, file: f, scope: occurrence.scope, context: occurrence.context) {
@@ -658,25 +701,46 @@ private struct Linker {
                 }
                 return externalMember(name, on: receiverName, file: f, labels: labels, trailing: trailing)
             }
-            guard let typeText = valueType(of: receiverName, file: f, scope: scope, context: context) else {
+            guard let value = valueType(of: receiverName, file: f, scope: scope, context: context) else {
                 return .unresolved("receiver type", memberCandidates(named: name))
             }
-            guard let typeName = Self.normalizedTypeName(typeText) else {
-                return .unresolved("receiver type", memberCandidates(named: name))
+            return member(name, on: value.type, base: value.inferred ? .inferred : .qualified,
+                          file: f, labels: labels, trailing: trailing)
+        case let .chain(steps):
+            guard let type = chainType(steps, file: f, scope: scope, context: context) else {
+                return .unresolved("receiver", memberCandidates(named: name))
             }
-            if isGenericParameter(typeName, file: f, scope: scope, context: context) {
-                if let constraint = genericConstraint(typeName, file: f, scope: scope, context: context),
-                   let constraintName = Self.normalizedTypeName(constraint),
-                   let type = resolveType(constraintName, file: f, scope: scope, context: context) {
-                    return lookup(name, inPath: fullPath(type), typeSymbol: type, file: f, labels: labels, trailing: trailing)
-                }
-                return .unresolved("generic receiver", memberCandidates(named: name))
-            }
-            if let type = resolveType(typeName, file: f, scope: scope, context: context) {
-                return lookup(name, inPath: fullPath(type), typeSymbol: type, file: f, labels: labels, trailing: trailing)
-            }
-            return externalMember(name, on: typeName, file: f, labels: labels, trailing: trailing)
+            return member(name, on: type, base: .inferred, file: f, labels: labels, trailing: trailing)
         }
+    }
+
+    /// `name` on a value of `type`. A written type that names nothing here is
+    /// external; an inferred one that names nothing stays unresolved.
+    func member(
+        _ name: String,
+        on type: TypeRef,
+        base: Blueprint.BasisKind,
+        file f: Int,
+        labels: [String]?,
+        trailing: Bool
+    ) -> Resolution {
+        guard let typeName = Self.normalizedTypeName(type.text) else {
+            return .unresolved("receiver type", memberCandidates(named: name))
+        }
+        if let owner = resolve(type) {
+            return lookup(name, inPath: fullPath(owner), typeSymbol: owner, file: f, labels: labels, trailing: trailing, base: base)
+        }
+        if isGenericParameter(typeName, file: type.file, scope: type.scope, context: nil) {
+            return .unresolved("generic receiver", memberCandidates(named: name))
+        }
+        if base == .inferred {
+            let external = externalMember(name, on: typeName, file: f, labels: labels, trailing: trailing)
+            if case .resolved = external {
+                return external
+            }
+            return .unresolved("receiver type", memberCandidates(named: name))
+        }
+        return externalMember(name, on: typeName, file: f, labels: labels, trailing: trailing)
     }
 
     func externalMember(
@@ -699,13 +763,14 @@ private struct Linker {
         typeSymbol: Int?,
         file f: Int,
         labels: [String]?,
-        trailing: Bool
+        trailing: Bool,
+        base: Blueprint.BasisKind = .qualified
     ) -> Resolution {
         let found = inheritedMembers(of: path, named: name, file: f)
         guard !found.isEmpty else {
             return .unresolved("no member \(name) on \(path)", memberCandidates(named: name))
         }
-        let result = narrow(found, labels: labels, trailing: trailing, base: .qualified)
+        let result = narrow(found, labels: labels, trailing: trailing, base: base)
         let receiverIsProtocol = typeSymbol.map { symbols[$0].kind == .protocolType } ?? false
         if receiverIsProtocol, case let .resolved(target, _) = result, symbols[target].isRequirement {
             return .dispatch(target)
@@ -725,13 +790,15 @@ private struct Linker {
         }
         if let labels {
             let matching = unique.filter { matches(symbol: $0, labels: labels, trailing: trailing) }
+            // An inferred receiver stays `inferred`: the labels only pick the overload.
+            let chosen: Blueprint.BasisKind = base == .inferred ? .inferred : .labels
             if matching.count == 1 {
-                return .resolved(matching[0], .labels)
+                return .resolved(matching[0], chosen)
             }
             if matching.count > 1 {
                 let concrete = matching.filter { !symbols[$0].isRequirement }
                 if concrete.count == 1 {
-                    return .resolved(concrete[0], .labels)
+                    return .resolved(concrete[0], chosen)
                 }
                 return .candidates(matching)
             }
@@ -794,34 +861,64 @@ private struct Linker {
         return nil
     }
 
-    /// The spelled type of a value named `name` where it is used.
+    /// A type as written, with the file and scope it was written in: the
+    /// place its name resolves from.
+    struct TypeRef {
+        var text: String
+        var file: Int
+        var scope: Int
+
+        func with(_ text: String) -> TypeRef {
+            TypeRef(text: text, file: file, scope: scope)
+        }
+    }
+
+    /// A value's type, and whether it was inferred along a chain rather than written.
+    struct ValueType {
+        var type: TypeRef
+        var inferred: Bool
+    }
+
+    /// The type of a value named `name` where it is used: written, or
+    /// inferred from the chain it was initialized from.
     func valueType(
         of name: String,
         file f: Int,
         scope: Int,
-        context: Int?
-    ) -> String? {
+        context: Int?,
+        depth: Int = 0
+    ) -> ValueType? {
         let facts = files[f]
+        func written(_ text: String?) -> ValueType? {
+            text.map { ValueType(type: TypeRef(text: $0, file: f, scope: scope), inferred: false) }
+        }
+        func declared(_ d: Declaration, file df: Int) -> ValueType? {
+            if let text = d.typeText ?? d.inferredType {
+                return ValueType(type: TypeRef(text: text, file: df, scope: d.scope), inferred: false)
+            }
+            guard let steps = d.initializer,
+                  let type = chainType(steps, file: df, scope: d.scope, context: nil, depth: depth + 1)
+            else { return nil }
+            return ValueType(type: type, inferred: true)
+        }
         if let context, let parameter = facts.declarations[context].parameters.first(where: { $0.name == name }) {
-            return parameter.type
+            return written(parameter.type)
         }
         var current: Int? = scope
         while let s = current {
             if let local = locals[f][s]?[name] {
-                let d = facts.declarations[local]
-                return d.typeText ?? d.inferredType
+                return declared(facts.declarations[local], file: f)
             }
             let sc = facts.scopes[s]
             if let owner = sc.owner {
                 let d = facts.declarations[owner]
                 if let parameter = d.parameters.first(where: { $0.name == name }) {
-                    return parameter.type
+                    return written(parameter.type)
                 }
                 if let path = d.memberPath?.joined(separator: ".") {
                     let found = inheritedMembers(of: path, named: name, file: f)
                     if let first = found.first {
-                        let member = declaration(of: first)
-                        return member.typeText ?? member.inferredType
+                        return declared(declaration(of: first), file: symbols[first].file)
                     }
                 }
             }
@@ -832,18 +929,234 @@ private struct Linker {
             found = topLevel[module]?[name] ?? []
         }
         if let first = found.first {
-            let d = declaration(of: first)
-            return d.typeText ?? d.inferredType
+            return declared(declaration(of: first), file: symbols[first].file)
         }
         return nil
     }
 
-    /// Resolve a spelled type name to a type symbol, following one alias hop.
+    // MARK: chain typing
+
+    /// The type of a value chain such as `facts.scopes[s].owner`. Each step
+    /// uses only written types: property annotations, function return types,
+    /// collection element types. Nil as soon as one is missing.
+    func chainType(
+        _ steps: [Blueprint.ChainStep],
+        file f: Int,
+        scope: Int,
+        context: Int?,
+        depth: Int = 0
+    ) -> TypeRef? {
+        guard depth < 6, case let .name(head)? = steps.first else { return nil }
+        var i = 1
+        var current: TypeRef?
+        if head == "self" || head == "Self" {
+            current = enclosingTypePath(file: f, scope: scope, context: context).map { TypeRef(text: $0, file: f, scope: scope) }
+        } else if head.first?.isUppercase == true {
+            guard let type = resolveType(head, file: f, scope: scope, context: context) else { return nil }
+            current = typeRef(of: type)
+            if case .call? = steps[safe: i] {
+                i += 1
+            }
+        } else if case let .call(labels)? = steps[safe: i] {
+            guard case let .resolved(callee, _) = resolveBare(
+                head, file: f, scope: scope, context: context, labels: labels, trailing: false
+            ) else { return nil }
+            current = resultType(of: callee, called: true, depth: depth)
+            i += 1
+        } else {
+            current = valueType(of: head, file: f, scope: scope, context: context, depth: depth + 1)?.type
+        }
+
+        while i < steps.count, let type = current {
+            switch steps[i] {
+            case .name, .call:
+                return nil
+            case let .member(name):
+                var labels: [String]?
+                if case let .call(l)? = steps[safe: i + 1] {
+                    labels = l
+                }
+                current = memberType(name, on: type, labels: labels, depth: depth)
+                i += labels == nil ? 1 : 2
+            case .subscript_:
+                current = subscriptType(of: type)
+                i += 1
+            case .element:
+                current = Self.elementType(of: type.text).map(type.with)
+                i += 1
+            }
+        }
+        return current
+    }
+
+    /// A type symbol as a reference that resolves from anywhere: its full path
+    /// from its own declaration.
+    func typeRef(of type: Int) -> TypeRef {
+        let d = declaration(of: type)
+        return TypeRef(text: fullPath(type), file: symbols[type].file, scope: d.scope)
+    }
+
+    /// The type symbol a reference names, resolved where it was written.
+    func resolve(_ type: TypeRef) -> Int? {
+        guard let typeName = Self.normalizedTypeName(Self.unwrapped(type.text)) else { return nil }
+        if isGenericParameter(typeName, file: type.file, scope: type.scope, context: nil) {
+            guard let constraint = genericConstraint(typeName, file: type.file, scope: type.scope, context: nil),
+                  let constraintName = Self.normalizedTypeName(constraint)
+            else { return nil }
+            return resolveType(constraintName, file: type.file, scope: type.scope, context: nil)
+        }
+        return resolveType(typeName, file: type.file, scope: type.scope, context: nil)
+    }
+
+    /// The type of `name` on a value of `type`; with `labels`, the result of calling it.
+    func memberType(
+        _ name: String,
+        on type: TypeRef,
+        labels: [String]?,
+        depth: Int
+    ) -> TypeRef? {
+        let bare = Self.unwrapped(type.text)
+        if let element = Self.arrayElement(bare) {
+            switch name {
+            case "first", "last", "randomElement", "min", "max", "popLast":
+                return type.with(element + "?")
+            case "removeFirst", "removeLast":
+                return labels == nil ? nil : type.with(element)
+            case "sorted", "filter", "reversed", "shuffled", "dropFirst", "dropLast", "prefix", "suffix":
+                return labels == nil ? nil : type.with("[\(element)]")
+            case "count":
+                return type.with("Int")
+            default:
+                return nil
+            }
+        }
+        if let (key, value) = Self.dictionaryTypes(bare) {
+            switch name {
+            case "keys":
+                return type.with("[\(key)]")
+            case "values":
+                return type.with("[\(value)]")
+            case "count":
+                return type.with("Int")
+            default:
+                return nil
+            }
+        }
+        guard let owner = resolve(type) else { return nil }
+        let path = fullPath(owner)
+        if let nested = typesByPath[path + "." + name]?.first {
+            return typeRef(of: nested)
+        }
+        let found = inheritedMembers(of: path, named: name, file: type.file)
+        switch narrow(found, labels: labels, trailing: false, base: .inferred) {
+        case let .resolved(member, _), let .dispatch(member):
+            return resultType(of: member, called: labels != nil, depth: depth)
+        default:
+            return nil
+        }
+    }
+
+    /// What using a symbol yields: a property's type, a function's return
+    /// type, an initializer's type.
+    func resultType(of symbol: Int, called: Bool, depth: Int) -> TypeRef? {
+        let d = declaration(of: symbol)
+        let s = symbols[symbol]
+        let here = TypeRef(text: "", file: s.file, scope: d.scope)
+        switch d.kind {
+        case .initializer, .enumCase:
+            guard let owner = typesByPath[s.ownerPath]?.first else { return nil }
+            return typeRef(of: owner)
+        case .function, .subscript_:
+            guard called || d.kind == .subscript_ else { return nil }
+            return here.with(d.typeText ?? "Void")
+        case .variable, .constant:
+            guard !called else { return nil }
+            if let text = d.typeText ?? d.inferredType {
+                return here.with(text)
+            }
+            guard let steps = d.initializer else { return nil }
+            return chainType(steps, file: s.file, scope: d.scope, context: nil, depth: depth + 1)
+        default:
+            return d.kind.isNominalType ? typeRef(of: symbol) : nil
+        }
+    }
+
+    func subscriptType(of type: TypeRef) -> TypeRef? {
+        let bare = Self.unwrapped(type.text)
+        if let element = Self.arrayElement(bare) {
+            return type.with(element)
+        }
+        if let (_, value) = Self.dictionaryTypes(bare) {
+            return type.with(value + "?")
+        }
+        guard let owner = resolve(type) else { return nil }
+        let found = inheritedMembers(of: fullPath(owner), named: "subscript", file: type.file)
+        guard found.count == 1 else { return nil }
+        return resultType(of: found[0], called: true, depth: 0)
+    }
+
+    /// `[E]`, `Array<E>`, `Set<E>`, `ArraySlice<E>` → `E`; `[K: V]` has no
+    /// single element type here.
+    static func elementType(of typeText: String) -> String? {
+        let bare = unwrapped(typeText)
+        if let element = arrayElement(bare) {
+            return element
+        }
+        for prefix in ["Array<", "Set<", "ArraySlice<", "ContiguousArray<"] where bare.hasPrefix(prefix) && bare.hasSuffix(">") {
+            return String(bare.dropFirst(prefix.count).dropLast())
+        }
+        return nil
+    }
+
+    /// `Item?`, `Item!`, `some Item` → the type itself.
+    static func unwrapped(_ typeText: String) -> String {
+        var s = Substring(typeText.trimmingSpaces())
+        while let last = s.last, last == "?" || last == "!" {
+            s = s.dropLast()
+        }
+        return String(s).trimmingSpaces()
+    }
+
+    /// `[E]` → `E`; nil for dictionaries and anything else.
+    static func arrayElement(_ text: String) -> String? {
+        guard text.hasPrefix("["), text.hasSuffix("]") else { return nil }
+        let inner = text.dropFirst().dropLast()
+        return topLevelColon(in: inner) == nil ? String(inner).trimmingSpaces() : nil
+    }
+
+    /// `[K: V]` → (K, V).
+    static func dictionaryTypes(_ text: String) -> (String, String)? {
+        guard text.hasPrefix("["), text.hasSuffix("]") else { return nil }
+        let inner = text.dropFirst().dropLast()
+        guard let colon = topLevelColon(in: inner) else { return nil }
+        return (String(inner[..<colon]).trimmingSpaces(), String(inner[inner.index(after: colon)...]).trimmingSpaces())
+    }
+
+    static func topLevelColon(in text: Substring) -> Substring.Index? {
+        var depth = 0
+        for index in text.indices {
+            switch text[index] {
+            case "[", "(", "<":
+                depth += 1
+            case "]", ")", ">":
+                depth -= 1
+            case ":" where depth == 0:
+                return index
+            default:
+                break
+            }
+        }
+        return nil
+    }
+
+    /// Resolve a spelled type name to a type symbol, following alias hops
+    /// unless `followingAlias` is false.
     func resolveType(
         _ text: String,
         file f: Int,
         scope: Int,
         context: Int?,
+        followingAlias: Bool = true,
         depth: Int = 0
     ) -> Int? {
         guard depth < 4, let name = Self.normalizedTypeName(text) else { return nil }
@@ -879,7 +1192,7 @@ private struct Linker {
             guard let nested = typesByPath[fullPath(resolved) + "." + part]?.first else { return nil }
             resolved = nested
         }
-        if symbols[resolved].kind == .typeAlias, let target = declaration(of: resolved).typeText {
+        if followingAlias, symbols[resolved].kind == .typeAlias, let target = declaration(of: resolved).typeText {
             return resolveType(target, file: symbols[resolved].file, scope: declaration(of: resolved).scope, context: nil, depth: depth + 1)
                 ?? resolved
         }
@@ -915,5 +1228,11 @@ private struct Linker {
             return nil
         }
         return name
+    }
+}
+
+extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }

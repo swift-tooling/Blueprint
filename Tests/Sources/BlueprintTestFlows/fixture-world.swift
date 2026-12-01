@@ -63,7 +63,9 @@ enum FixtureWorld {
         _ snippet: String,
         _ name: String
     ) -> String {
-        site(index, "m.swift", line(source, snippet), name)
+        let found = line(source, snippet)
+        guard found > 0 else { return "snippet not found: \(snippet)" }
+        return site(index, "m.swift", found, name)
     }
 
     static func symbol(

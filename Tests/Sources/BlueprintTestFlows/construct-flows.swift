@@ -50,6 +50,46 @@ enum ConstructFlows {
     }
     """
 
+    static let casePattern = """
+    enum Result { case found(Int), missing }
+    func value() -> Int { 0 }
+    func read(_ r: Result) -> Int {
+        switch r {
+        case let .found(value):
+            return value
+        case .missing:
+            return value()
+        }
+    }
+    """
+
+    static let chains = """
+    struct Scope { var owner: Int? }
+    struct Facts { var scopes: [Scope] }
+    struct Store {
+        var facts: Facts
+        func owner(_ s: Int) -> Int? {
+            let f = facts
+            for scope in f.scopes {
+                _ = scope.owner
+            }
+            return facts.scopes[s].owner
+        }
+    }
+    """
+
+    static let memberwise = """
+    struct Plain { var name: String }
+    struct Custom {
+        var name: String
+        init(name: String) { self.name = name }
+    }
+    func make() {
+        _ = Plain(name: "a")
+        _ = Custom(name: "b")
+    }
+    """
+
     static let nested = """
     struct Outer {
         struct Inner {
@@ -163,6 +203,32 @@ enum ConstructFlows {
         TestFlow("construct-alias", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(alias)
             try Expect.equal(FixtureWorld.at(index, alias, "n.go()", "go"), "calls Real.go() qualified", "alias followed one hop")
+            try Expect.equal(
+                FixtureWorld.at(index, alias, "func use", "Nick"),
+                "references Nick lexical",
+                "the spelled alias is the target, as SourceKit counts it"
+            )
+            return []
+        },
+
+        TestFlow("construct-case-pattern", tags: ["construct", "scope"]) {
+            let index = FixtureWorld.single(casePattern)
+            try Expect.equal(FixtureWorld.at(index, casePattern, "return value", "value"), "none", "a payload binding is local")
+            try Expect.true(FixtureWorld.at(index, casePattern, "case let .found", "found").contains("Result.found"), "the case is still seen")
+            return []
+        },
+
+        TestFlow("construct-chains", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(chains)
+            try Expect.equal(FixtureWorld.at(index, chains, "facts.scopes[s].owner", "owner"), "references Scope.owner inferred", "member, subscript, member")
+            try Expect.equal(FixtureWorld.at(index, chains, "_ = scope.owner", "owner"), "references Scope.owner inferred", "for-in element of a local's chain")
+            return []
+        },
+
+        TestFlow("construct-memberwise-labels", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(memberwise)
+            try Expect.equal(FixtureWorld.at(index, memberwise, "Plain(name:", "name"), "references Plain.name qualified", "label names the stored property")
+            try Expect.equal(FixtureWorld.at(index, memberwise, "Custom(name:", "name"), "none", "a declared init takes the labels")
             return []
         },
 

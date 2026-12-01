@@ -144,6 +144,9 @@ public extension Blueprint {
         public var typeText: String?
         /// `let x = Name(…)`: the type a value starts as, when it is spelled.
         public var inferredType: String?
+        /// `let x = a.b(c)[d]`, `for x in a.b`: the chain the value comes from,
+        /// typed by the linker when no type is written.
+        public var initializer: [ChainStep]?
         /// Inheritance and conformance list as written.
         public var inherits: [String]
         public var access: Access?
@@ -175,6 +178,7 @@ public extension Blueprint {
             self.genericParameters = []
             self.typeText = nil
             self.inferredType = nil
+            self.initializer = nil
             self.inherits = []
             self.access = nil
             self.isStatic = false
@@ -242,8 +246,38 @@ public extension Blueprint {
         case dollar(String)
         /// A constructor call: `Shelf().place(…)`, `JSONEncoder().encode(…)`.
         case constructed(String)
-        /// Anything else: a call result, a subscript, a chain.
+        /// A chain the linker can type step by step: `facts.scopes[s].owner`,
+        /// `walker.joinTokens(from: a, to: b)`.
+        case chain([ChainStep])
+        /// Anything else: a literal, a closure result, a parenthesized expression.
         case expression
+    }
+
+    /// One step of a value chain, read left to right.
+    enum ChainStep: Sendable, Codable, Hashable {
+        /// The head: a value, a type or a function name; `self`.
+        case name(String)
+        /// `.member`
+        case member(String)
+        /// `(…)` with its argument labels ("_" when unlabeled).
+        case call([String])
+        /// `[…]`
+        case subscript_
+        /// One element of a sequence: what `for x in` binds.
+        case element
+    }
+
+    /// A named argument label and where it is written.
+    struct LabelSite: Sendable, Codable, Hashable {
+        public var name: String
+        public var line: Int
+        public var column: Int
+
+        public init(name: String, line: Int, column: Int) {
+            self.name = name
+            self.line = line
+            self.column = column
+        }
     }
 
     struct Occurrence: Sendable, Codable, Hashable {
@@ -253,6 +287,9 @@ public extension Blueprint {
         /// Argument labels when the name is called; "_" for unlabeled arguments.
         public var callLabels: [String]?
         public var trailingClosure: Bool
+        /// Where each named argument label is written, for labels that name
+        /// stored properties (memberwise initializers).
+        public var labelSites: [LabelSite]?
         public var scope: Int
         /// The symbol-level declaration the occurrence belongs to.
         public var context: Int?
