@@ -69,7 +69,7 @@ public extension Blueprint {
     }
 }
 
-private struct Step {
+struct Step {
     var edge: Blueprint.Edge
     var neighbour: Int?
     var via: Int?
@@ -167,7 +167,7 @@ public extension Blueprint.Index {
         )
     }
 
-    private func steps(
+    internal func steps(
         from id: Int,
         request: Blueprint.ExpandRequest
     ) -> [Step] {

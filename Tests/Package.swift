@@ -14,6 +14,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swift-tooling/TestFlows.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Primitives.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Readers.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Position.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Writers.git", branch: "master"),
@@ -26,6 +27,7 @@ let package = Package(
             dependencies: [
                 .product(name: "Blueprint", package: "Blueprint"),
                 .product(name: "BlueprintText", package: "Blueprint"),
+                .product(name: "Primitives", package: "Primitives"),
                 .product(name: "TestFlows", package: "TestFlows"),
             ]
         ),

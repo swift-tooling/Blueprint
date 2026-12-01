@@ -16,6 +16,7 @@ let package = Package(
         .package(url: "https://github.com/swift-lco/Path.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Search.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Arguments.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Primitives.git", branch: "master"),
     ],
     targets: [
         .target(
@@ -25,6 +26,7 @@ let package = Package(
                 .product(name: "Readers", package: "Readers"),
                 .product(name: "Path", package: "Path"),
                 .product(name: "Search", package: "Search"),
+                .product(name: "Primitives", package: "Primitives"),
             ],
             path: "Sources/Blueprint"
         ),
