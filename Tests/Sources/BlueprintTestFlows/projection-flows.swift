@@ -53,10 +53,10 @@ enum ProjectionFlows {
         TestFlow("views-outline-document", tags: ["views"]) {
             let index = SampleWorldFlows.world
             let path = index.files[0].path
-            guard let outline = index.outline(path: path), let tree = index.outlineTree(path: path) else {
+            guard let outline = index.outline(path: path) else {
                 throw TestFlowAssertionFailure(label: "outline", message: "no outline")
             }
-            let document = try BlueprintViews.outline(outline, tree: tree)
+            let document = try BlueprintViews.outline(outline)
             try Expect.equal(document.datasets[0].rows.count, outline.entries.count, "one row per declaration")
             return []
         },

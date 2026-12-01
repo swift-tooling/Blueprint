@@ -6,38 +6,174 @@ import Search
 /// Blueprint's projections as renderer-neutral documents: what the Agentic
 /// tools attach (`ToolPresenting`) and what `blueprint … --view` draws in a
 /// terminal. The model never reads these; it gets `BlueprintText`.
+///
+/// The documents are built from small view values so any surface can supply
+/// them: the CLI from the index, the Agentic tools from their recorded output.
 public enum BlueprintViews {
+    public struct NodeView: Sendable, Codable, Hashable {
+        public let key: String
+        public let display: String
+        public let kind: String
+        public let path: String
+        public let line: Int
+
+        public init(key: String, display: String, kind: String, path: String, line: Int) {
+            self.key = key
+            self.display = display
+            self.kind = kind
+            self.path = path
+            self.line = line
+        }
+    }
+
+    public struct EdgeView: Sendable, Codable, Hashable {
+        /// User → used: caller → callee.
+        public let source: String
+        public let destination: String
+        public let relation: String
+        public let basis: String
+        /// The requirement a dispatch call goes through.
+        public let via: String?
+        public let path: String
+        public let line: Int
+
+        public init(source: String, destination: String, relation: String, basis: String, via: String?, path: String, line: Int) {
+            self.source = source
+            self.destination = destination
+            self.relation = relation
+            self.basis = basis
+            self.via = via
+            self.path = path
+            self.line = line
+        }
+    }
+
+    public struct NeighbourhoodView: Sendable, Codable, Hashable {
+        public let focus: String
+        public let incoming: Bool
+        public let nodes: [NodeView]
+        public let edges: [EdgeView]
+        public let uncertain: Int
+        public let truncated: Bool
+
+        public init(focus: String, incoming: Bool, nodes: [NodeView], edges: [EdgeView], uncertain: Int, truncated: Bool) {
+            self.focus = focus
+            self.incoming = incoming
+            self.nodes = nodes
+            self.edges = edges
+            self.uncertain = uncertain
+            self.truncated = truncated
+        }
+
+        public init(_ hood: Blueprint.Neighbourhood) {
+            self.init(
+                focus: hood.focus,
+                incoming: hood.direction == .incoming,
+                nodes: hood.graph.nodes.map {
+                    NodeView(key: $0.id, display: $0.value.display, kind: $0.value.kind, path: $0.value.path, line: $0.value.line)
+                },
+                edges: hood.graph.edges.map {
+                    EdgeView(
+                        source: $0.source,
+                        destination: $0.destination,
+                        relation: $0.value.relation,
+                        basis: $0.value.basis,
+                        via: $0.value.via,
+                        path: $0.value.site.path,
+                        line: $0.value.site.line
+                    )
+                },
+                uncertain: hood.uncertain,
+                truncated: hood.truncated
+            )
+        }
+    }
+
+    public struct OutlineRowView: Sendable, Codable, Hashable {
+        public let depth: Int
+        public let name: String
+        public let kind: String
+        public let key: String?
+        public let line: Int
+        public let detail: String?
+        public let references: Int
+
+        public init(depth: Int, name: String, kind: String, key: String?, line: Int, detail: String?, references: Int) {
+            self.depth = depth
+            self.name = name
+            self.kind = kind
+            self.key = key
+            self.line = line
+            self.detail = detail
+            self.references = references
+        }
+    }
+
+    public struct OutlineView: Sendable, Codable, Hashable {
+        public let path: String
+        public let module: String
+        /// Edge counts by basis.
+        public let bases: [String: Int]
+        /// In source order, nested by `depth`.
+        public let rows: [OutlineRowView]
+
+        public init(path: String, module: String, bases: [String: Int], rows: [OutlineRowView]) {
+            self.path = path
+            self.module = module
+            self.bases = bases
+            self.rows = rows
+        }
+
+        public init(_ outline: Blueprint.Outline) {
+            self.init(
+                path: outline.path,
+                module: outline.module,
+                bases: outline.bases,
+                rows: outline.entries.map {
+                    OutlineRowView(
+                        depth: $0.depth,
+                        name: $0.name,
+                        kind: $0.kind,
+                        key: $0.key,
+                        line: $0.line,
+                        detail: $0.detail,
+                        references: $0.references.count
+                    )
+                }
+            )
+        }
+    }
+
     /// A symbol's neighbourhood: summary facts, the graph, and every drawn edge.
-    public static func neighbourhood(_ hood: Blueprint.Neighbourhood) throws -> ReportDocument {
-        let graph = hood.graph
-        let focus = graph.nodes.first { $0.id == hood.focus }?.value
-        let name = focus?.display ?? hood.focus
-        let title = hood.direction == .incoming ? "Who uses \(name)" : "What \(name) uses"
+    public static func neighbourhood(_ view: NeighbourhoodView) throws -> ReportDocument {
+        let focus = view.nodes.first { $0.key == view.focus }
+        let name = focus?.display ?? view.focus
+        let title = view.incoming ? "Who uses \(name)" : "What \(name) uses"
 
         var facts: [ReportBlock.Facts.Fact] = [
             .init("Symbol", name),
-            .init("Symbols", "\(graph.nodes.count)"),
-            .init("Edges", "\(graph.edges.count)"),
+            .init("Symbols", "\(view.nodes.count)"),
+            .init("Edges", "\(view.edges.count)"),
         ]
         if let focus {
             facts.insert(.init("Declared", "\(focus.path):\(focus.line)"), at: 1)
         }
-        if hood.uncertain > 0 {
-            facts.append(.init("Not drawn", "\(hood.uncertain) candidate or unresolved"))
+        if view.uncertain > 0 {
+            facts.append(.init("Not drawn", "\(view.uncertain) candidate or unresolved"))
         }
-        if hood.truncated {
+        if view.truncated {
             facts.append(.init("Truncated", "symbol limit reached"))
         }
 
-        let labels = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0.value.display) })
-        let rows = graph.edges.map { edge in
+        let labels = Dictionary(view.nodes.map { ($0.key, $0.display) }, uniquingKeysWith: { first, _ in first })
+        let rows = view.edges.map { edge in
             ReportDataset.Row(
                 values: [
                     .text(labels[edge.source] ?? edge.source),
-                    .text(edge.value.relation),
+                    .text(edge.relation),
                     .text(labels[edge.destination] ?? edge.destination),
-                    .text(edge.value.via.map { "dispatch via \(labels[$0] ?? $0)" } ?? edge.value.basis),
-                    .text("\(edge.value.site.path):\(edge.value.site.line)"),
+                    .text(edge.via.map { "dispatch via \(labels[$0] ?? $0)" } ?? edge.basis),
+                    .text("\(edge.path):\(edge.line)"),
                 ],
                 sources: [ReportSource(namespace: "blueprint.symbol", identifier: edge.source)]
             )
@@ -52,18 +188,18 @@ public enum BlueprintViews {
                 StructuredField("site", kind: .text),
             ],
             rows: rows,
-            coverage: hood.truncated ? .unknown : .complete
+            coverage: view.truncated ? .unknown : .complete
         )
 
-        let reportGraph = ReportBlock.Graph(
+        let graph = ReportBlock.Graph(
             title: nil,
-            nodes: graph.nodes.map { .init(id: $0.id, label: $0.value.display, kind: $0.value.kind) },
-            edges: graph.edges.map { edge in
+            nodes: view.nodes.map { .init(id: $0.key, label: $0.display, kind: $0.kind) },
+            edges: view.edges.enumerated().map { index, edge in
                 .init(
-                    id: "\(edge.id)",
+                    id: "\(index)",
                     source: edge.source,
                     destination: edge.destination,
-                    label: edge.value.via != nil ? "dispatch" : edge.value.relation
+                    label: edge.via != nil ? "dispatch" : edge.relation
                 )
             }
         )
@@ -73,34 +209,30 @@ public enum BlueprintViews {
             datasets: [edges],
             blocks: [
                 .facts(.init(facts: facts)),
-                .graph(reportGraph),
+                .graph(graph),
                 .table(.init(dataset: "edges", columns: ["from", "relation", "to", "basis", "site"], title: "Edges")),
             ]
         )
     }
 
+    public static func neighbourhood(_ hood: Blueprint.Neighbourhood) throws -> ReportDocument {
+        try neighbourhood(NeighbourhoodView(hood))
+    }
+
     /// A file's declarations, nested, with how many references each makes.
-    public static func outline(_ outline: Blueprint.Outline, tree: Blueprint.OutlineTree) throws -> ReportDocument {
-        var rows: [ReportDataset.Row] = []
-        func add(_ nodes: [Blueprint.OutlineTree.Node], depth: Int) {
-            for node in nodes {
-                let entry = node.value
-                rows.append(
-                    ReportDataset.Row(
-                        values: [
-                            .text(String(repeating: "  ", count: depth) + entry.name),
-                            .text(entry.kind),
-                            .integer(Int64(entry.line)),
-                            entry.detail.map { .text($0) },
-                            .integer(Int64(entry.references.count)),
-                        ],
-                        sources: entry.key.map { [ReportSource(namespace: "blueprint.symbol", identifier: $0)] } ?? []
-                    )
-                )
-                add(node.children, depth: depth + 1)
-            }
+    public static func outline(_ view: OutlineView) throws -> ReportDocument {
+        let rows = view.rows.map { row in
+            ReportDataset.Row(
+                values: [
+                    .text(String(repeating: "  ", count: row.depth) + row.name),
+                    .text(row.kind),
+                    .integer(Int64(row.line)),
+                    row.detail.map { .text($0) },
+                    .integer(Int64(row.references)),
+                ],
+                sources: row.key.map { [ReportSource(namespace: "blueprint.symbol", identifier: $0)] } ?? []
+            )
         }
-        add(tree.roots, depth: 0)
         let declarations = try ReportDataset(
             id: "declarations",
             columns: [
@@ -114,21 +246,25 @@ public enum BlueprintViews {
             coverage: .complete
         )
         var facts: [ReportBlock.Facts.Fact] = [
-            .init("File", outline.path),
-            .init("Module", outline.module),
-            .init("Declarations", "\(outline.entries.count)"),
+            .init("File", view.path),
+            .init("Module", view.module),
+            .init("Declarations", "\(view.rows.count)"),
         ]
-        if !outline.bases.isEmpty {
-            let bases = outline.bases.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: " · ")
+        if !view.bases.isEmpty {
+            let bases = view.bases.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: " · ")
             facts.append(.init("Edges", bases))
         }
         return try ReportDocument(
-            title: "Outline of \(outline.path)",
+            title: "Outline of \(view.path)",
             datasets: [declarations],
             blocks: [
                 .facts(.init(facts: facts)),
                 .table(.init(dataset: "declarations", columns: ["declaration", "kind", "line", "detail", "references"])),
             ]
         )
+    }
+
+    public static func outline(_ outline: Blueprint.Outline) throws -> ReportDocument {
+        try self.outline(OutlineView(outline))
     }
 }
