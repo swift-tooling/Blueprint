@@ -1,6 +1,15 @@
 {
-  "originHash" : "eea0c838305254e8417f1a1beecf7d7d28347a7bd7e068b36701c38e51be0a2e",
+  "originHash" : "7f10781fecc883b676ccfe376f7a8cec88142b8ebcf85c3c9a33fc32c0a5a4e4",
   "pins" : [
+    {
+      "identity" : "ansi",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/ANSI",
+      "state" : {
+        "branch" : "master",
+        "revision" : "e54aa7c3e993c0217978be04c8e92fce8cf072db"
+      }
+    },
     {
       "identity" : "arguments",
       "kind" : "remoteSourceControl",
@@ -17,6 +26,15 @@
       "state" : {
         "branch" : "master",
         "revision" : "857fa1b7d1975fe17d52e21c154f92ba5e696be3"
+      }
+    },
+    {
+      "identity" : "clipboard",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Clipboard",
+      "state" : {
+        "branch" : "master",
+        "revision" : "485cc3201b3b34e6b1a57937b04064e291a45a14"
       }
     },
     {
@@ -218,12 +236,39 @@
       }
     },
     {
+      "identity" : "strings",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Strings",
+      "state" : {
+        "branch" : "master",
+        "revision" : "cc7396a5c06e61a67eb48846a72dbe39dfff3305"
+      }
+    },
+    {
+      "identity" : "surface",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Surface.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "f55dafaad6b8ca53fd7a3ce3a8f0af6c31846a0c"
+      }
+    },
+    {
       "identity" : "syntax",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swift-langs/Syntax.git",
       "state" : {
         "branch" : "master",
         "revision" : "d1be9960bcc6e09d39a6ce9a128683c684c30122"
+      }
+    },
+    {
+      "identity" : "terminal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Terminal.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "70ab15bb1a0dc514c9a81749b0f56837a11b0109"
       }
     },
     {

@@ -1,7 +1,10 @@
 import Arguments
 import Blueprint
 import BlueprintText
+import BlueprintViews
 import Foundation
+import Reporting
+import TerminalReporting
 
 enum CLIFailure: Error, LocalizedError {
     case noSuchFile(String)
@@ -35,6 +38,12 @@ enum CLIOptions {
             ),
         ]
     }
+
+    static let view = flag(
+        "view",
+        negation: .none,
+        help: "Draw the view the Agentic tool attaches: graph, tables, facts."
+    )
 }
 
 struct CLIWorld {
@@ -50,6 +59,12 @@ struct CLIWorld {
         let root = Blueprint.Workspace.packageRoot(containing: start)
         index = try Blueprint.Workspace.discover(root: root).index()
         json = try invocation.flag("json")
+    }
+
+    /// Draw a view document at the terminal's width (`COLUMNS`, else 100).
+    func draw(_ document: () throws -> ReportDocument) throws {
+        let columns = ProcessInfo.processInfo.environment["COLUMNS"].flatMap(Int.init) ?? 100
+        print(TerminalReporting.Renderer().render(try document(), columns: columns))
     }
 
     func emit<Value: Encodable>(_ value: Value, text: () -> String) throws {
@@ -108,6 +123,7 @@ enum OutlineCommand: RunnableArgumentCommand {
         [
             about("Declarations of one file with every reference under them, where it resolved, and the basis."),
             arg("file", as: String.self, help: "A source file, relative to the current directory or the package root."),
+            CLIOptions.view,
         ] + CLIOptions.world()
     }
 
@@ -119,6 +135,10 @@ enum OutlineCommand: RunnableArgumentCommand {
         let relative = absolute.hasPrefix(root) ? String(absolute.dropFirst(root.count)) : file
         guard let outline = world.index.outline(path: relative) ?? world.index.outline(path: file) else {
             throw CLIFailure.noSuchFile(file)
+        }
+        if try invocation.flag("view") {
+            try world.draw { try BlueprintViews.outline(outline) }
+            return
         }
         try world.emit(outline) { BlueprintText.outline(outline) }
     }
@@ -137,6 +157,7 @@ enum ExpandCommand: RunnableArgumentCommand {
             opt("page-size", as: Int.self, help: "Rows per page (default 20)."),
             flag("no-dispatch", negation: .none, help: "Don't count calls to a requirement as callers of its implementations."),
             flag("no-unresolved", negation: .none, help: "Leave out candidates and unresolved edges."),
+            CLIOptions.view,
         ] + CLIOptions.world()
     }
 
@@ -152,6 +173,18 @@ enum ExpandCommand: RunnableArgumentCommand {
             dispatch: !(try invocation.flag("no-dispatch")),
             uncertain: !(try invocation.flag("no-unresolved"))
         )
+        if try invocation.flag("view") {
+            let hood = world.index.neighbourhood(
+                Blueprint.NeighbourhoodRequest(
+                    symbol: request.symbol,
+                    direction: request.direction,
+                    depth: request.depth,
+                    dispatch: request.dispatch
+                )
+            )
+            try world.draw { try BlueprintViews.neighbourhood(hood) }
+            return
+        }
         let page = world.index.expand(request)
         try world.emit(page) { BlueprintText.page(page) }
     }

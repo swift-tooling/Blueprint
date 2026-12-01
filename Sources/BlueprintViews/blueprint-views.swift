@@ -173,7 +173,7 @@ public enum BlueprintViews {
                     .text(edge.relation),
                     .text(labels[edge.destination] ?? edge.destination),
                     .text(edge.via.map { "dispatch via \(labels[$0] ?? $0)" } ?? edge.basis),
-                    .text("\(edge.path):\(edge.line)"),
+                    .text("\(edge.path.split(separator: "/").last.map(String.init) ?? edge.path):\(edge.line)"),
                 ],
                 sources: [ReportSource(namespace: "blueprint.symbol", identifier: edge.source)]
             )
@@ -191,15 +191,27 @@ public enum BlueprintViews {
             coverage: view.truncated ? .unknown : .complete
         )
 
+        // One drawn edge per pair and relation; the table keeps every site.
+        var counts: [String: Int] = [:]
+        var order: [(source: String, destination: String, label: String)] = []
+        for edge in view.edges {
+            let label = edge.via != nil ? "dispatch" : edge.relation
+            let key = [edge.source, edge.destination, label].joined(separator: "\u{1F}")
+            if counts[key] == nil {
+                order.append((edge.source, edge.destination, label))
+            }
+            counts[key, default: 0] += 1
+        }
         let graph = ReportBlock.Graph(
             title: nil,
             nodes: view.nodes.map { .init(id: $0.key, label: $0.display, kind: $0.kind) },
-            edges: view.edges.enumerated().map { index, edge in
-                .init(
+            edges: order.enumerated().map { index, edge in
+                let count = counts[[edge.source, edge.destination, edge.label].joined(separator: "\u{1F}")] ?? 1
+                return .init(
                     id: "\(index)",
                     source: edge.source,
                     destination: edge.destination,
-                    label: edge.via != nil ? "dispatch" : edge.relation
+                    label: count > 1 ? "\(edge.label) ×\(count)" : edge.label
                 )
             }
         )
@@ -221,10 +233,21 @@ public enum BlueprintViews {
 
     /// A file's declarations, nested, with how many references each makes.
     public static func outline(_ view: OutlineView) throws -> ReportDocument {
-        let rows = view.rows.map { row in
+        // Nested rows drop their owner's prefix: indentation shows it.
+        var owners: [String] = []
+        let names = view.rows.map { row -> String in
+            owners = Array(owners.prefix(row.depth))
+            let owner = owners.last
+            owners.append(row.name)
+            if let owner, row.name.hasPrefix(owner + ".") {
+                return String(row.name.dropFirst(owner.count + 1))
+            }
+            return row.name
+        }
+        let rows = zip(view.rows, names).map { row, name in
             ReportDataset.Row(
                 values: [
-                    .text(String(repeating: "  ", count: row.depth) + row.name),
+                    .text(String(repeating: "  ", count: row.depth) + name),
                     .text(row.kind),
                     .integer(Int64(row.line)),
                     row.detail.map { .text($0) },
