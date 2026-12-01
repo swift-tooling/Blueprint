@@ -154,6 +154,10 @@ enum Audit {
                 let word = text.word(at: site)
                 if reason == "not seen", word != symbol.name {
                     reason = "spelled \"\(word)\" (not the name)"
+                } else if reason == "not seen", let first = word.unicodeScalars.first,
+                          !(first == "_" || first.properties.isAlphabetic) {
+                    // `a < b` uses `static func <`; Blueprint does not track operators.
+                    reason = "operator \(word) (not tracked)"
                 }
                 report.missed[reason, default: []].append(.init(symbol: symbol.key, site: site, detail: reason))
             }

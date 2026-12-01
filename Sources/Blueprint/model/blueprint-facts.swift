@@ -275,6 +275,10 @@ public extension Blueprint {
         indirect case element(Expectation)
         /// A value in a dictionary literal whose type is expected.
         indirect case dictionaryValue(Expectation)
+        /// Element `position` of a tuple whose type is expected: `("a", .x)`.
+        indirect case tupleElement(Expectation, Int)
+        /// A tuple of chains: `switch (relation, direction)`.
+        case tuple([[ChainStep]?])
     }
 
     /// One step of a value chain, read left to right.

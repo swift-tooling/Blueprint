@@ -161,6 +161,23 @@ enum ConstructFlows {
     }
     extension Outer.Inner {}
     struct Outer { struct Inner {} }
+    struct Tuples {
+        func run(table: [Int: [Edge]], k: Int, kind: Kind) -> String {
+            let layout: [(String, Kind)] = [("x", .a), ("y", .b)]
+            _ = layout
+            func add(role: Kind) {}
+            add(role: .b)
+            _ = (table[k] ?? []).sorted { $0.weight < $1.weight }
+            let base: [Kind] = []
+            _ = base + [.a]
+            let picked = k > 0 ? Kind.a : kind
+            _ = picked == .b
+            switch ("s", kind) {
+            case ("t", .b): return ""
+            default: return ""
+            }
+        }
+    }
     extension UInt8 { static let lessThan: UInt8 = 0x3C }
     struct Words {
         var required: Edge
@@ -359,6 +376,12 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, closures, "_ = required.weight", "weight"), "references Edge.weight inferred", "a contextual keyword as a local name")
             try Expect.equal(FixtureWorld.at(index, closures, "ch == .lessThan", "lessThan"), "references UInt8.lessThan inferred", "String.utf8 elements, known to the profile")
             try Expect.equal(FixtureWorld.at(index, closures, "i, e in e.weight", "weight"), "references Edge.weight inferred", "enumerated closure element")
+            try Expect.equal(FixtureWorld.at(index, closures, "[(\"x\", .a)", "a"), "references Kind.a inferred", "tuple element of a typed array")
+            try Expect.equal(FixtureWorld.at(index, closures, "add(role: .b)", "b"), "references Kind.b inferred", "argument of a local function")
+            try Expect.equal(FixtureWorld.at(index, closures, "(table[k] ?? [])", "weight"), "references Edge.weight inferred", "a grouped receiver")
+            try Expect.equal(FixtureWorld.at(index, closures, "base + [.a]", "a"), "references Kind.a inferred", "array concatenation")
+            try Expect.equal(FixtureWorld.at(index, closures, "picked == .b", "b"), "references Kind.b inferred", "a local from a conditional")
+            try Expect.equal(FixtureWorld.at(index, closures, "case (\"t\", .b)", "b"), "references Kind.b inferred", "case of a tuple switch")
             return []
         },
 

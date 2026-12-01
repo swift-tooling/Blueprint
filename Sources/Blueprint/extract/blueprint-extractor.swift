@@ -787,7 +787,7 @@ private struct Walker {
     func expectation(forValueAt start: Int, before p: Int) -> Blueprint.Expectation? {
         if tokens[p].kind == .op {
             switch text(p) {
-            case "==", "!=", "=", "??", "~=", "+=":
+            case "==", "!=", "=", "??", "~=", "+=", "+":
                 if text(p) == "=", let type = annotation(before: p) {
                     return .written(type)
                 }
@@ -838,7 +838,52 @@ private struct Walker {
         if isPunct(p, .colon), !(isIdent(p - 1) && (isPunct(p - 2, .openParen) || isPunct(p - 2, .comma) || isNewline(p - 2))) {
             return ternary(before: p)
         }
+        if c == .openParen, opener > 0, isPunct(p, .openParen) || isPunct(p, .comma) {
+            let callable = (isIdent(opener - 1) && !isHardKeyword(text(opener - 1)))
+                || isPunct(opener - 1, .closeParen) || isPunct(opener - 1, .closeBracket) || isOp(opener - 1, ">")
+            if !callable, let (_, position) = enclosingOpener(before: start) {
+                // A tuple: `("Sources", .source)`, `case ("calls", .incoming)`.
+                var q = opener - 1
+                while q >= 0, isNewline(q) {
+                    q -= 1
+                }
+                guard q >= 0 else { return nil }
+                let outer = isIdent(q) && text(q) == "case"
+                    ? caseExpectation(caseAt: q, member: opener)
+                    : expectation(forValueAt: opener, before: q)
+                return outer.map { .tupleElement($0, position) }
+            }
+        }
         return argument(at: start)
+    }
+
+    /// `c ? a.b : x.y`: the chain of the branch after `:` (both branches
+    /// have one type), when the statement from `start` is a conditional.
+    func ternaryBranch(after start: Int) -> [Blueprint.ChainStep]? {
+        var depth = 0
+        var question: Int?
+        var j = start
+        while j < count {
+            if isPunct(j, .openParen) || isPunct(j, .openBracket) || isPunct(j, .openBrace) {
+                depth += 1
+            } else if isPunct(j, .closeParen) || isPunct(j, .closeBracket) || isPunct(j, .closeBrace) {
+                if depth == 0 {
+                    return nil
+                }
+                depth -= 1
+            } else if depth == 0 {
+                if isNewline(j) || isPunct(j, .semicolon) {
+                    return nil
+                }
+                if isOp(j, "?"), !isPostfixUnwrap(j) {
+                    question = j
+                } else if question != nil, isPunct(j, .colon) {
+                    return chain(startingAt: j + 1, braceEnds: false)
+                }
+            }
+            j += 1
+        }
+        return nil
     }
 
     /// `let name: Type =`: the annotation before the `=` at `eq`, if any.
@@ -1041,6 +1086,24 @@ private struct Walker {
             s -= 1
         }
         guard s >= limit else { return nil }
+        if isPunct(s + 1, .openParen) {
+            // `switch (a, b) {`: one chain per element.
+            let close = matchingClose(s + 1)
+            var chains: [[Blueprint.ChainStep]?] = []
+            var elementStart = s + 2
+            var depth = 0
+            for j in (s + 2)...close {
+                if isPunct(j, .openParen) || isPunct(j, .openBracket) {
+                    depth += 1
+                } else if j < close, isPunct(j, .closeParen) || isPunct(j, .closeBracket) {
+                    depth -= 1
+                } else if depth == 0, isPunct(j, .comma) || j == close {
+                    chains.append(chain(startingAt: elementStart, braceEnds: false))
+                    elementStart = j + 1
+                }
+            }
+            return .tuple(chains)
+        }
         return chain(startingAt: s + 1, braceEnds: true).map { .caseOf($0) }
     }
 
@@ -1092,6 +1155,38 @@ private struct Walker {
                 k -= 1
             }
             guard k >= 0 else { return nil }
+            if isPunct(k, .closeParen), let open = matchingOpen(k),
+               open == 0 || !(isIdent(open - 1) || isPunct(open - 1, .closeParen) || isPunct(open - 1, .closeBracket) || isPostfixUnwrap(open - 1)) {
+                // A group: `(dict[k] ?? []).sorted`. Its value is the chain before `??`.
+                var q = k - 1
+                var depth = 0
+                while q > open {
+                    if isPunct(q, .closeParen) || isPunct(q, .closeBracket) {
+                        depth += 1
+                    } else if isPunct(q, .openParen) || isPunct(q, .openBracket) {
+                        depth -= 1
+                    } else if depth == 0, isOp(q, "??") {
+                        break
+                    }
+                    q -= 1
+                }
+                let innerEnd = q > open ? q - 1 : k - 1
+                // The inner value must be a bare chain: no operator before `??`.
+                var level = 0
+                for j in (open + 1)...max(open + 1, innerEnd) {
+                    if isPunct(j, .openParen) || isPunct(j, .openBracket) {
+                        level += 1
+                    } else if isPunct(j, .closeParen) || isPunct(j, .closeBracket) {
+                        level -= 1
+                    } else if level == 0, tokens[j].kind == .op, !isPostfixUnwrap(j) {
+                        return nil
+                    }
+                }
+                guard let inner = chain(endingAt: innerEnd, minimum: 1),
+                      case let .name(head)? = inner.first, isIdent(open + 1), text(open + 1) == head
+                else { return nil }
+                return inner + reversed.reversed()
+            }
             if isPunct(k, .closeParen) || isPunct(k, .closeBracket) {
                 guard let open = matchingOpen(k), open > 0 else { return nil }
                 let before = open - 1
@@ -1918,7 +2013,7 @@ private struct Walker {
                     }
                 }
                 if declarations.count == 1, facts.declarations[declarations[0]].typeText == nil,
-                   let steps = chain(startingAt: n + 1, braceEnds: false) {
+                   let steps = chain(startingAt: n + 1, braceEnds: false) ?? ternaryBranch(after: n + 1) {
                     facts.declarations[declarations[0]].initializer = steps
                 }
                 break

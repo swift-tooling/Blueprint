@@ -14,8 +14,9 @@ enum AuditFlows {
     static let gate = 0.99
 
     /// Recall floor over references that spell the symbol's name (not `Self`,
-    /// not subscript brackets). Raised as resolution improves; a drop fails.
-    static let recallFloor = 0.97
+    /// subscript brackets or operators). Raised as resolution improves; a
+    /// drop fails.
+    static let recallFloor = 0.99
 
     struct Run {
         let report: Audit.Report
@@ -110,7 +111,8 @@ enum AuditFlows {
 
     /// Recall leaving out SourceKit references that do not spell the name.
     static func spelledRecall(_ report: Audit.Report) -> Double {
-        let unspelled = report.missed.filter { $0.key.hasPrefix("spelled") }.values.reduce(0) { $0 + $1.count }
+        let unspelled = report.missed.filter { $0.key.hasPrefix("spelled") || $0.key.hasPrefix("operator") }
+            .values.reduce(0) { $0 + $1.count }
         let references = report.references - unspelled
         let found = report.bases.values.reduce(0) { $0 + $1.confirmed }
         return references == 0 ? 1 : Double(found) / Double(references)

@@ -1034,6 +1034,11 @@ private struct Linker {
             if let target = occurrenceTargets[callee] {
                 return parameterType(of: target, position: position, label: label, callLabels: call.callLabels ?? [])
             }
+            // A local function: its parameters, though it is not a symbol.
+            if call.receiver == nil, let local = localFunction(named: call.name, file: f, scope: call.scope) {
+                return alignedParameter(in: files[f].declarations[local], file: f, position: position, label: label,
+                                        callLabels: call.callLabels ?? [])
+            }
             return collectionArgument(call, position: position, file: f)
         case let .element(outer):
             guard let collection = expectedType(outer, for: occurrence, file: f) else { return nil }
@@ -1041,6 +1046,17 @@ private struct Linker {
                 return collection.with(String(collection.text.dropLast(3)))
             }
             return Self.elementType(of: collection.text).map(collection.with)
+        case let .tupleElement(outer, position):
+            if case let .tuple(chains) = outer {
+                guard position < chains.count, let steps = chains[position] else { return nil }
+                return chainType(steps, file: f, scope: occurrence.scope, context: occurrence.context)
+            }
+            guard let tuple = expectedType(outer, for: occurrence, file: f),
+                  let element = Self.tupleElement(Self.unwrapped(tuple.text), position)
+            else { return nil }
+            return tuple.with(element)
+        case .tuple:
+            return nil
         case let .dictionaryValue(outer):
             guard let dictionary = expectedType(outer, for: occurrence, file: f),
                   let (_, value) = Self.dictionaryTypes(Self.unwrapped(dictionary.text))
@@ -1115,7 +1131,18 @@ private struct Linker {
             }
         }
         guard d.kind.isCallable else { return nil }
-        // Align the call's labels with the parameters, skipping defaulted ones.
+        return alignedParameter(in: d, file: symbols[target].file, position: position, label: label, callLabels: callLabels)
+    }
+
+    /// Align a call's labels with a declaration's parameters, skipping
+    /// defaulted ones, and return the type of the one at `position`.
+    func alignedParameter(
+        in d: Declaration,
+        file f: Int,
+        position: Int,
+        label: String?,
+        callLabels: [String]
+    ) -> TypeRef? {
         var argument = 0
         for parameter in d.parameters {
             guard argument < callLabels.count else { return nil }
@@ -1123,7 +1150,7 @@ private struct Linker {
                 if argument == position {
                     guard parameter.label == (label ?? "_") else { return nil }
                     let cleaned = parameter.type.replacingOccurrences(of: "inout ", with: "")
-                    return TypeRef(text: cleaned, file: symbols[target].file, scope: d.body ?? d.scope)
+                    return TypeRef(text: cleaned, file: f, scope: d.body ?? d.scope)
                 }
                 argument += 1
             } else if !parameter.hasDefault {
@@ -1131,6 +1158,47 @@ private struct Linker {
             }
         }
         return nil
+    }
+
+    /// A function declared inside a body, visible from `scope`.
+    func localFunction(named name: String, file f: Int, scope: Int) -> Int? {
+        var current: Int? = scope
+        while let s = current {
+            if let local = locals[f][s]?[name], files[f].declarations[local].kind == .function {
+                return local
+            }
+            current = files[f].scopes[s].parent
+        }
+        return nil
+    }
+
+    /// `(String, ModuleRole)` → element `position`, without its label.
+    static func tupleElement(_ text: String, _ position: Int) -> String? {
+        guard text.hasPrefix("("), text.hasSuffix(")") else { return nil }
+        let inner = text.dropFirst().dropLast()
+        var parts: [Substring] = []
+        var depth = 0
+        var start = inner.startIndex
+        for index in inner.indices {
+            switch inner[index] {
+            case "(", "[", "<":
+                depth += 1
+            case ")", "]", ">":
+                depth -= 1
+            case "," where depth == 0:
+                parts.append(inner[start..<index])
+                start = inner.index(after: index)
+            default:
+                break
+            }
+        }
+        parts.append(inner[start...])
+        guard position < parts.count, parts.count > 1 else { return nil }
+        var part = String(parts[position]).trimmingSpaces()
+        if let colon = topLevelColon(in: Substring(part)) {
+            part = String(part[part.index(after: colon)...]).trimmingSpaces()
+        }
+        return part
     }
 
     // MARK: chain typing
