@@ -1,0 +1,1508 @@
+public extension Blueprint {
+    /// One pass over the tokens with a stack of open scopes. Declarations are found at
+    /// statement heads (after attributes and modifiers) from the profile's introducer
+    /// table; every other name becomes an occurrence with its shape, receiver and call labels.
+    enum Extractor {
+        public static func extract(
+            bytes: [UInt8],
+            path: String,
+            module: String,
+            profile: Profile = .swift
+        ) -> FileFacts {
+            var walker = Walker(
+                bytes: bytes,
+                tokens: Scanner.scan(bytes),
+                profile: profile,
+                facts: FileFacts(path: path, module: module)
+            )
+            walker.run()
+            return walker.facts
+        }
+    }
+}
+
+private extension UInt8 {
+    static let openBrace: UInt8 = 0x7B
+    static let closeBrace: UInt8 = 0x7D
+    static let openParen: UInt8 = 0x28
+    static let closeParen: UInt8 = 0x29
+    static let openBracket: UInt8 = 0x5B
+    static let closeBracket: UInt8 = 0x5D
+    static let comma: UInt8 = 0x2C
+    static let colon: UInt8 = 0x3A
+    static let semicolon: UInt8 = 0x3B
+    static let at: UInt8 = 0x40
+    static let dot: UInt8 = 0x2E
+    static let lessThan: UInt8 = 0x3C
+    static let greaterThan: UInt8 = 0x3E
+}
+
+private struct Header {
+    var attributes: [Blueprint.Attribute] = []
+    var access: Blueprint.Access?
+    var isStatic = false
+}
+
+private enum TypeStop {
+    case brace
+    case newline
+    case whereWord
+    case equals
+    case comma
+}
+
+private struct PendingBody {
+    var kind: Blueprint.ScopeKind
+    var owner: Int?
+    var level: Int
+}
+
+private struct Walker {
+    typealias Token = Blueprint.Token
+
+    let bytes: [UInt8]
+    let tokens: [Token]
+    let profile: Blueprint.Profile
+    var facts: Blueprint.FileFacts
+
+    var i = 0
+    var scopeStack: [Int] = [0]
+    var groupStack: [UInt8] = []
+    var groupBase: [Int] = [0]
+    var atHead = true
+    var pendingBody: PendingBody?
+    var statementContext: (declaration: Int, scope: Int)?
+    var pendingAttributeOccurrences: [Int] = []
+
+    init(
+        bytes: [UInt8],
+        tokens: [Token],
+        profile: Blueprint.Profile,
+        facts: Blueprint.FileFacts
+    ) {
+        self.bytes = bytes
+        self.tokens = tokens
+        self.profile = profile
+        self.facts = facts
+    }
+
+    // MARK: token helpers
+
+    var count: Int { tokens.count }
+    var currentScope: Int { scopeStack[scopeStack.count - 1] }
+    var atGroupBase: Bool { groupStack.count == groupBase[groupBase.count - 1] }
+
+    func text(_ k: Int) -> String {
+        let t = tokens[k]
+        return String(decoding: bytes[Int(t.start)..<Int(t.end)], as: UTF8.self)
+    }
+
+    func isPunct(_ k: Int, _ c: UInt8) -> Bool {
+        guard k >= 0, k < count else { return false }
+        let t = tokens[k]
+        return t.kind == .punctuation && t.end > t.start && bytes[Int(t.start)] == c
+    }
+
+    func isIdent(_ k: Int) -> Bool {
+        k >= 0 && k < count && tokens[k].kind == .identifier
+    }
+
+    func isOp(_ k: Int, _ s: String) -> Bool {
+        k >= 0 && k < count && tokens[k].kind == .op && text(k) == s
+    }
+
+    func isOpenAngle(_ k: Int) -> Bool {
+        k >= 0 && k < count && tokens[k].kind == .op && text(k).hasPrefix("<")
+    }
+
+    func isNewline(_ k: Int) -> Bool {
+        k >= 0 && k < count && tokens[k].kind == .newline
+    }
+
+    func skipNewlines(_ k: Int) -> Int {
+        var n = k
+        while isNewline(n) {
+            n += 1
+        }
+        return n
+    }
+
+    /// Index of the token closing the group opened at `open`.
+    func matchingClose(_ open: Int) -> Int {
+        var depth = 0
+        var k = open
+        while k < count {
+            if tokens[k].kind == .punctuation {
+                switch bytes[Int(tokens[k].start)] {
+                case .openParen, .openBracket, .openBrace:
+                    depth += 1
+                case .closeParen, .closeBracket, .closeBrace:
+                    depth -= 1
+                    if depth == 0 {
+                        return k
+                    }
+                default:
+                    break
+                }
+            }
+            k += 1
+        }
+        return count - 1
+    }
+
+    /// Index after the `>` closing the angle group opened at `open`.
+    func skipAngles(_ open: Int) -> Int {
+        var depth = 0
+        var k = open
+        while k < count {
+            if tokens[k].kind == .op {
+                let s = text(k)
+                if s != "->" {
+                    for c in s.utf8 {
+                        if c == .lessThan {
+                            depth += 1
+                        } else if c == .greaterThan {
+                            depth -= 1
+                        }
+                    }
+                }
+                if depth <= 0 {
+                    return k + 1
+                }
+            } else if tokens[k].kind == .punctuation, bytes[Int(tokens[k].start)] == .openBrace {
+                return k
+            }
+            k += 1
+        }
+        return k
+    }
+
+    func joinTokens(from start: Int, to end: Int) -> String {
+        var out = ""
+        var k = start
+        while k < end, k < count {
+            let t = tokens[k]
+            if t.kind != .newline {
+                let s = text(k)
+                out += s
+                if t.kind == .identifier, profile.typeWords.contains(s) || (k > 0 && isPunct(k - 1, .at)) {
+                    out += " "
+                }
+                if t.kind == .punctuation, s == "," {
+                    out += " "
+                }
+            }
+            k += 1
+        }
+        return out
+    }
+
+    // MARK: scopes and context
+
+    func currentTypePath() -> [String] {
+        var path: [String] = []
+        for s in scopeStack {
+            guard let o = facts.scopes[s].owner else { continue }
+            let d = facts.declarations[o]
+            if d.kind == .extension_ {
+                path = d.name.split(separator: ".").map(String.init)
+            } else if d.kind.isNominalType, !d.isLocal {
+                path.append(d.name)
+            }
+        }
+        return path
+    }
+
+    func currentOwnerKind() -> Blueprint.DeclarationKind? {
+        guard let o = facts.scopes[currentScope].owner else { return nil }
+        return facts.declarations[o].kind
+    }
+
+    func isLocalContext() -> Bool {
+        switch facts.scopes[currentScope].kind {
+        case .function, .accessor, .closure, .control:
+            return true
+        case .file, .type, .extension_:
+            return false
+        }
+    }
+
+    func contextDeclaration() -> Int? {
+        var s: Int? = currentScope
+        while let cur = s {
+            if let sc = statementContext, sc.scope == cur {
+                return sc.declaration
+            }
+            if let o = facts.scopes[cur].owner, !facts.declarations[o].isLocal {
+                return o
+            }
+            s = facts.scopes[cur].parent
+        }
+        return nil
+    }
+
+    mutating func endStatement() {
+        if let sc = statementContext, sc.scope == currentScope {
+            statementContext = nil
+        }
+    }
+
+    // MARK: main loop
+
+    mutating func run() {
+        facts.scopes.append(Blueprint.Scope(kind: .file, parent: nil, owner: nil, line: 1))
+        while i < count {
+            switch tokens[i].kind {
+            case .newline:
+                if atGroupBase {
+                    atHead = true
+                    endStatement()
+                }
+                i += 1
+            case .punctuation:
+                handlePunctuation()
+            case .directive:
+                handleDirective()
+            case .identifier:
+                handleIdentifier()
+            case .string, .number, .op:
+                atHead = false
+                i += 1
+            }
+        }
+        facts.lineCount = Int(tokens.last?.line ?? 0)
+    }
+
+    mutating func handlePunctuation() {
+        switch bytes[Int(tokens[i].start)] {
+        case .openBrace:
+            openBrace()
+        case .closeBrace:
+            closeBrace()
+        case .openParen, .openBracket:
+            groupStack.append(bytes[Int(tokens[i].start)])
+            atHead = false
+            i += 1
+        case .closeParen, .closeBracket:
+            if groupStack.count > groupBase[groupBase.count - 1] {
+                groupStack.removeLast()
+            }
+            i += 1
+        case .semicolon:
+            if atGroupBase {
+                atHead = true
+                endStatement()
+            }
+            i += 1
+        case .at:
+            if atHead, atGroupBase, parseStatementHead() {
+                return
+            }
+            skipInlineAttribute()
+        default:
+            atHead = false
+            i += 1
+        }
+    }
+
+    mutating func openBrace() {
+        var kind = Blueprint.ScopeKind.closure
+        var owner: Int?
+        if let pending = pendingBody, pending.level == groupStack.count {
+            kind = pending.kind
+            owner = pending.owner
+        }
+        pendingBody = nil
+        let index = facts.scopes.count
+        facts.scopes.append(
+            Blueprint.Scope(kind: kind, parent: currentScope, owner: owner, line: Int(tokens[i].line))
+        )
+        if let owner, facts.declarations[owner].body == nil {
+            facts.declarations[owner].body = index
+        }
+        scopeStack.append(index)
+        groupBase.append(groupStack.count)
+        i += 1
+        atHead = true
+        if kind == .closure {
+            declareClosureParameters()
+        }
+    }
+
+    mutating func closeBrace() {
+        if scopeStack.count > 1 {
+            let base = groupBase.removeLast()
+            if groupStack.count > base {
+                groupStack.removeLast(groupStack.count - base)
+            }
+            scopeStack.removeLast()
+        }
+        pendingBody = nil
+        i += 1
+        atHead = atGroupBase
+        if atHead {
+            endStatement()
+        }
+    }
+
+    mutating func handleDirective() {
+        if profile.lineDirectives.contains(text(i)) {
+            while i < count, tokens[i].kind != .newline {
+                i += 1
+            }
+            atHead = true
+            return
+        }
+        atHead = false
+        i += 1
+    }
+
+    mutating func handleIdentifier() {
+        if atHead, atGroupBase {
+            atHead = false
+            if parseStatementHead() {
+                return
+            }
+        }
+        atHead = false
+        let name = text(i)
+        if facts.scopes[currentScope].kind == .accessor, profile.accessorWords.contains(name) {
+            i += 1
+            return
+        }
+        if profile.keywords.contains(name) {
+            if profile.controlKeywords.contains(name) {
+                pendingBody = PendingBody(kind: .control, owner: nil, level: groupStack.count)
+                if name == "for" {
+                    declareForPattern()
+                    return
+                }
+            }
+            if name == "let" || name == "var" {
+                declarePatternLocals()
+                return
+            }
+            i += 1
+            return
+        }
+        if isArgumentLabel(i) {
+            i += 1
+            return
+        }
+        recordOccurrence(at: i, hint: .bare)
+        i += 1
+    }
+
+    func isArgumentLabel(_ k: Int) -> Bool {
+        guard isPunct(k + 1, .colon), groupStack.last == .openParen else { return false }
+        return isPunct(k - 1, .openParen) || isPunct(k - 1, .comma) || isNewline(k - 1)
+    }
+
+    // MARK: locals
+
+    mutating func addLocal(_ name: String, at k: Int, typeText: String? = nil) {
+        var d = Blueprint.Declaration(
+            kind: .constant,
+            name: name,
+            owner: [],
+            scope: currentScope,
+            line: Int(tokens[k].line),
+            column: Int(tokens[k].column)
+        )
+        d.isLocal = true
+        d.typeText = typeText
+        facts.declarations.append(d)
+    }
+
+    mutating func declarePatternLocals() {
+        let n = i + 1
+        if isIdent(n), !profile.keywords.contains(text(n)) {
+            var typeText: String?
+            if isPunct(n + 1, .colon) {
+                let end = findTypeEnd(from: n + 2, stops: [.brace, .newline, .equals, .comma])
+                typeText = joinTokens(from: n + 2, to: end)
+            }
+            addLocal(text(n), at: n, typeText: typeText)
+            i = n + 1
+            return
+        }
+        if isPunct(n, .openParen) {
+            let close = matchingClose(n)
+            var k = n + 1
+            while k < close {
+                if isIdent(k), text(k) != "_", !profile.keywords.contains(text(k)), !isPunct(k + 1, .colon) {
+                    addLocal(text(k), at: k)
+                }
+                k += 1
+            }
+        }
+        i = n
+    }
+
+    mutating func declareForPattern() {
+        var k = i + 1
+        var afterColon = false
+        while k < count, !isNewline(k), !isPunct(k, .openBrace) {
+            if isIdent(k) {
+                let w = text(k)
+                if w == "in" {
+                    break
+                }
+                if !afterColon, !profile.keywords.contains(w) {
+                    addLocal(w, at: k)
+                }
+            } else if isPunct(k, .colon) {
+                afterColon = true
+            } else if isPunct(k, .comma) {
+                afterColon = false
+            }
+            k += 1
+        }
+        i += 1
+    }
+
+    mutating func declareClosureParameters() {
+        var k = i
+        var depth = 0
+        var inIndex: Int?
+        while k < count {
+            let t = tokens[k]
+            if t.kind == .newline, depth == 0 {
+                break
+            }
+            if t.kind == .punctuation {
+                let c = bytes[Int(t.start)]
+                if c == .openBrace || c == .closeBrace {
+                    break
+                }
+                if c == .openParen || c == .openBracket {
+                    depth += 1
+                } else if c == .closeParen || c == .closeBracket {
+                    depth -= 1
+                }
+            }
+            if t.kind == .identifier, depth == 0, text(k) == "in" {
+                inIndex = k
+                break
+            }
+            k += 1
+        }
+        guard let end = inIndex else { return }
+        var j = i
+        if isPunct(j, .openBracket) {
+            j = matchingClose(j) + 1
+        }
+        while j < end {
+            if isIdent(j) {
+                let w = text(j)
+                let next = j + 1
+                let followed = isPunct(next, .comma) || isPunct(next, .closeParen) || isPunct(next, .colon) || next == end
+                let typed = isPunct(j - 1, .colon) || isOp(j - 1, "->")
+                if followed, !typed, !profile.keywords.contains(w) {
+                    addLocal(w, at: j)
+                }
+            }
+            j += 1
+        }
+    }
+
+    // MARK: occurrences
+
+    @discardableResult
+    mutating func recordOccurrence(
+        at k: Int,
+        hint: Blueprint.OccurrenceShape
+    ) -> Int? {
+        let name = text(k)
+        if name.hasPrefix("$") {
+            return nil
+        }
+        var shape = hint
+        var receiver: Blueprint.Receiver?
+        if isPunct(k - 1, .dot) {
+            var r = k - 2
+            while r >= 0, tokens[r].kind == .newline {
+                r -= 1
+            }
+            while r >= 0, tokens[r].kind == .op, text(r).allSatisfy({ $0 == "?" || $0 == "!" }) {
+                r -= 1
+            }
+            if r < 0 {
+                shape = .implicitMember
+            } else {
+                switch tokens[r].kind {
+                case .identifier:
+                    let rt = text(r)
+                    switch rt {
+                    case "self":
+                        receiver = .selfValue
+                    case "Self":
+                        receiver = .selfType
+                    case "super":
+                        receiver = .superValue
+                    default:
+                        if rt.hasPrefix("$") {
+                            receiver = .dollar(rt)
+                        } else if profile.keywords.contains(rt) {
+                            shape = .implicitMember
+                        } else {
+                            receiver = dottedReceiver(endingAt: r)
+                        }
+                    }
+                    if receiver != nil {
+                        shape = .member
+                    }
+                case .punctuation:
+                    let c = bytes[Int(tokens[r].start)]
+                    if c == .closeParen {
+                        shape = .member
+                        receiver = constructedReceiver(closingAt: r)
+                    } else if c == .closeBracket || c == .closeBrace {
+                        shape = .member
+                        receiver = .expression
+                    } else {
+                        shape = .implicitMember
+                    }
+                case .string, .number, .directive:
+                    shape = .member
+                    receiver = .expression
+                case .op:
+                    let s = text(r)
+                    if s.hasSuffix(">"), s != "->" {
+                        shape = .member
+                        receiver = .expression
+                    } else {
+                        shape = .implicitMember
+                    }
+                case .newline:
+                    shape = .implicitMember
+                }
+            }
+        }
+
+        var labels: [String]?
+        var trailing = false
+        if isPunct(k + 1, .openParen) {
+            let (callLabels, close) = parseCallLabels(k + 1)
+            labels = callLabels
+            if isPunct(close + 1, .openBrace), pendingBody == nil {
+                trailing = true
+            }
+        } else if isPunct(k + 1, .openBrace), pendingBody == nil, hint == .bare {
+            labels = []
+            trailing = true
+        }
+
+        facts.occurrences.append(
+            Blueprint.Occurrence(
+                name: name,
+                shape: shape,
+                receiver: receiver,
+                callLabels: labels,
+                trailingClosure: trailing,
+                scope: currentScope,
+                context: contextDeclaration(),
+                line: Int(tokens[k].line),
+                column: Int(tokens[k].column)
+            )
+        )
+        return facts.occurrences.count - 1
+    }
+
+    func dottedReceiver(endingAt r: Int) -> Blueprint.Receiver {
+        var parts = [text(r)]
+        var k = r
+        while k >= 2, isPunct(k - 1, .dot), isIdent(k - 2) {
+            parts.insert(text(k - 2), at: 0)
+            k -= 2
+        }
+        if isPunct(k - 1, .dot) {
+            return .expression
+        }
+        if parts.count == 1 {
+            return .name(parts[0])
+        }
+        if parts.allSatisfy({ $0.first?.isUppercase == true }) {
+            return .name(parts.joined(separator: "."))
+        }
+        return .expression
+    }
+
+    /// `Type(…)` before a dot: the receiver is a new `Type`. Anything else is an expression.
+    func constructedReceiver(closingAt close: Int) -> Blueprint.Receiver {
+        var depth = 0
+        var k = close
+        while k >= 0 {
+            if tokens[k].kind == .punctuation {
+                let c = bytes[Int(tokens[k].start)]
+                if c == .closeParen || c == .closeBracket || c == .closeBrace {
+                    depth += 1
+                } else if c == .openParen || c == .openBracket || c == .openBrace {
+                    depth -= 1
+                    if depth == 0 {
+                        break
+                    }
+                }
+            }
+            k -= 1
+        }
+        guard k > 0, isPunct(k, .openParen), isIdent(k - 1) else {
+            return .expression
+        }
+        let callee = k - 1
+        guard text(callee).first?.isUppercase == true else {
+            return .expression
+        }
+        if case let .name(path) = dottedReceiver(endingAt: callee) {
+            return .constructed(path)
+        }
+        return .expression
+    }
+
+    func parseCallLabels(_ open: Int) -> ([String], Int) {
+        var labels: [String] = []
+        var depth = 0
+        var k = open + 1
+        var argumentStart = true
+        while k < count {
+            let t = tokens[k]
+            if t.kind == .punctuation {
+                let c = bytes[Int(t.start)]
+                if c == .openParen || c == .openBracket || c == .openBrace {
+                    depth += 1
+                } else if c == .closeParen || c == .closeBracket || c == .closeBrace {
+                    if depth == 0 {
+                        break
+                    }
+                    depth -= 1
+                } else if c == .comma, depth == 0 {
+                    argumentStart = true
+                    k += 1
+                    continue
+                }
+            }
+            if t.kind == .newline {
+                k += 1
+                continue
+            }
+            if argumentStart, depth == 0 || (t.kind == .punctuation && depth == 1) {
+                argumentStart = false
+                if t.kind == .identifier, isPunct(k + 1, .colon) {
+                    labels.append(text(k))
+                } else {
+                    labels.append("_")
+                }
+            }
+            k += 1
+        }
+        return (labels, k)
+    }
+
+    // MARK: attributes
+
+    mutating func parseAttribute(at k: Int) -> (Blueprint.Attribute, Int) {
+        guard isIdent(k + 1) else {
+            return (Blueprint.Attribute(name: "", literals: []), k + 1)
+        }
+        var name = text(k + 1)
+        var n = k + 2
+        while isPunct(n, .dot), isIdent(n + 1) {
+            name += "." + text(n + 1)
+            n += 2
+        }
+        if let index = recordOccurrence(at: n - 1, hint: .attribute) {
+            facts.occurrences[index].shape = .attribute
+            facts.occurrences[index].callLabels = nil
+            pendingAttributeOccurrences.append(index)
+        }
+        var literals: [String] = []
+        if isPunct(n, .openParen), tokens[n].line == tokens[k + 1].line {
+            let close = matchingClose(n)
+            var j = n + 1
+            while j < close {
+                if tokens[j].kind == .string, tokens[j].flags & Blueprint.Token.simpleString != 0 {
+                    literals.append(text(j))
+                }
+                j += 1
+            }
+            n = close + 1
+        }
+        return (Blueprint.Attribute(name: name, literals: literals), n)
+    }
+
+    mutating func skipInlineAttribute() {
+        var n = i + 1
+        if isIdent(n) {
+            n += 1
+            if isPunct(n, .openParen), tokens[n].line == tokens[i].line {
+                n = matchingClose(n) + 1
+            }
+        }
+        atHead = false
+        i = n
+    }
+
+    // MARK: declarations
+
+    mutating func addDeclaration(
+        _ kind: Blueprint.DeclarationKind,
+        name: String,
+        nameToken k: Int,
+        header: Header
+    ) -> Int {
+        var d = Blueprint.Declaration(
+            kind: kind,
+            name: name,
+            owner: kind == .extension_ ? [] : currentTypePath(),
+            scope: currentScope,
+            line: Int(tokens[k].line),
+            column: Int(tokens[k].column)
+        )
+        d.access = header.access
+        d.isStatic = header.isStatic
+        d.attributes = header.attributes.filter { !$0.name.isEmpty }
+        d.isLocal = isLocalContext()
+        d.isRequirement = currentOwnerKind() == .protocolType
+        facts.declarations.append(d)
+        let index = facts.declarations.count - 1
+        if !d.isLocal {
+            statementContext = (index, currentScope)
+        }
+        for o in pendingAttributeOccurrences {
+            facts.occurrences[o].context = d.isLocal ? contextDeclaration() : index
+        }
+        pendingAttributeOccurrences = []
+        return index
+    }
+
+    mutating func parseStatementHead() -> Bool {
+        var k = i
+        var header = Header()
+        var sawPrefix = false
+        while k < count {
+            if isPunct(k, .at) {
+                let (attribute, next) = parseAttribute(at: k)
+                header.attributes.append(attribute)
+                k = skipNewlines(next)
+                sawPrefix = true
+                continue
+            }
+            guard isIdent(k) else { break }
+            let w = text(k)
+            if w == "class", isIdent(k + 1) {
+                let next = text(k + 1)
+                if (profile.introducers[next] != nil && next != "class") || profile.modifiers.contains(next) {
+                    header.isStatic = true
+                    sawPrefix = true
+                    k += 1
+                    continue
+                }
+            }
+            if profile.modifiers.contains(w) {
+                let modifierWithArgument = isPunct(k + 1, .openParen) && isIdent(k + 2) && isPunct(k + 3, .closeParen) && isIdent(k + 4)
+                guard isIdent(k + 1) || modifierWithArgument else { break }
+                // `private(set)` narrows only the setter; the declaration keeps its own access.
+                if let access = profile.accessModifiers[w], !modifierWithArgument {
+                    header.access = access
+                }
+                if w == "static" {
+                    header.isStatic = true
+                }
+                k += modifierWithArgument ? 4 : 1
+                sawPrefix = true
+                continue
+            }
+            break
+        }
+
+        guard isIdent(k) else {
+            if sawPrefix {
+                i = k
+                return true
+            }
+            return false
+        }
+
+        let w = text(k)
+        if facts.scopes[currentScope].kind == .accessor, profile.accessorWords.contains(w) {
+            var n = k + 1
+            if isPunct(n, .openParen) {
+                n = matchingClose(n) + 1
+            }
+            if isPunct(n, .openBrace) {
+                pendingBody = PendingBody(kind: .accessor, owner: facts.scopes[currentScope].owner, level: groupStack.count)
+                i = n
+                return true
+            }
+        }
+        if w == profile.importKeyword {
+            parseImport(k)
+            return true
+        }
+        guard let kind = profile.introducers[w] else {
+            if sawPrefix {
+                i = k
+                return true
+            }
+            return false
+        }
+        if profile.contextualIntroducers.contains(w), !isIdent(k + 1) {
+            if sawPrefix {
+                i = k
+                return true
+            }
+            return false
+        }
+
+        switch kind {
+        case .structure, .classType, .enumeration, .protocolType, .actor, .extension_:
+            parseType(k, kind: kind, header: header)
+        case .function, .initializer, .deinitializer, .subscript_, .macro:
+            parseFunction(k, kind: kind, header: header)
+        case .variable, .constant:
+            parseBinding(k, kind: kind, header: header)
+        case .enumCase:
+            guard currentOwnerKind() == .enumeration else {
+                if sawPrefix {
+                    i = k
+                    return true
+                }
+                return false
+            }
+            parseEnumCase(k, header: header)
+        case .typeAlias, .associatedType:
+            parseAlias(k, kind: kind, header: header)
+        }
+        return true
+    }
+
+    mutating func parseImport(_ k: Int) {
+        var n = k + 1
+        if isIdent(n), profile.introducers[text(n)] != nil, isIdent(n + 1) {
+            n += 1
+        }
+        if isIdent(n) {
+            facts.imports.append(text(n))
+        }
+        while n < count, tokens[n].kind != .newline {
+            n += 1
+        }
+        i = n
+    }
+
+    mutating func parseType(
+        _ k: Int,
+        kind: Blueprint.DeclarationKind,
+        header: Header
+    ) {
+        var n = k + 1
+        guard isIdent(n) else {
+            i = n
+            return
+        }
+        let nameToken = n
+        var name = text(n)
+        n += 1
+        if kind == .extension_ {
+            while isPunct(n, .dot), isIdent(n + 1) {
+                name += "." + text(n + 1)
+                n += 2
+            }
+        }
+        let decl = addDeclaration(kind, name: name, nameToken: nameToken, header: header)
+
+        if kind == .extension_ {
+            var j = nameToken
+            while j < n {
+                if isIdent(j) {
+                    let shape: Blueprint.OccurrenceShape = j == n - 1 ? .extended : .type
+                    if let o = recordOccurrence(at: j, hint: shape) {
+                        facts.occurrences[o].shape = j == n - 1 ? .extended : facts.occurrences[o].shape
+                        facts.occurrences[o].callLabels = nil
+                    }
+                }
+                j += 1
+            }
+            if isOpenAngle(n) {
+                n = skipAngles(n)
+            }
+        } else if isOpenAngle(n) {
+            let (generics, after) = parseGenericParameters(n)
+            facts.declarations[decl].genericParameters = generics
+            n = after
+        }
+
+        if isPunct(n, .colon) {
+            n = parseInheritance(from: n + 1, declaration: decl)
+        }
+        if isIdent(n), text(n) == "where" {
+            let end = findTypeEnd(from: n + 1, stops: [.brace])
+            recordTypes(from: n + 1, to: end)
+            n = end
+        }
+        let body = skipNewlines(n)
+        if isPunct(body, .openBrace) {
+            pendingBody = PendingBody(
+                kind: kind == .extension_ ? .extension_ : .type,
+                owner: decl,
+                level: groupStack.count
+            )
+            i = body
+        } else {
+            i = n
+        }
+    }
+
+    mutating func parseInheritance(
+        from start: Int,
+        declaration: Int
+    ) -> Int {
+        var k = start
+        var elementStart = start
+        var lastNameOccurrence: Int?
+        var angle = 0
+        var depth = 0
+        var elements: [String] = []
+
+        func flush(_ walker: inout Walker, _ end: Int) {
+            let element = walker.joinTokens(from: elementStart, to: end).trimmingSpaces()
+            if !element.isEmpty {
+                elements.append(element)
+            }
+            if let o = lastNameOccurrence {
+                walker.facts.occurrences[o].shape = .inheritance
+            }
+            lastNameOccurrence = nil
+        }
+
+        while k < count {
+            let t = tokens[k]
+            if t.kind == .newline {
+                k += 1
+                continue
+            }
+            if t.kind == .punctuation {
+                let c = bytes[Int(t.start)]
+                if depth == 0, angle == 0, c == .openBrace {
+                    break
+                }
+                if depth == 0, angle == 0, c == .comma {
+                    flush(&self, k)
+                    k += 1
+                    elementStart = k
+                    continue
+                }
+                if c == .openParen || c == .openBracket {
+                    depth += 1
+                } else if c == .closeParen || c == .closeBracket {
+                    depth -= 1
+                }
+            } else if t.kind == .op {
+                let s = text(k)
+                if s != "->" {
+                    for ch in s.utf8 {
+                        if ch == .lessThan {
+                            angle += 1
+                        } else if ch == .greaterThan, angle > 0 {
+                            angle -= 1
+                        }
+                    }
+                }
+            } else if t.kind == .identifier {
+                let w = text(k)
+                if depth == 0, angle == 0, w == "where" {
+                    break
+                }
+                if !profile.keywords.contains(w), !profile.typeWords.contains(w), !isPunct(k - 1, .at) {
+                    let o = recordOccurrence(at: k, hint: .type)
+                    if let o {
+                        facts.occurrences[o].callLabels = nil
+                    }
+                    if depth == 0, angle == 0 {
+                        lastNameOccurrence = o
+                    }
+                }
+            }
+            k += 1
+        }
+        flush(&self, k)
+        facts.declarations[declaration].inherits = elements
+        return k
+    }
+
+    mutating func parseGenericParameters(_ open: Int) -> ([Blueprint.GenericParameter], Int) {
+        let end = skipAngles(open)
+        var params: [Blueprint.GenericParameter] = []
+        var k = open + 1
+        let close = end - 1
+        while k < close {
+            if isIdent(k), isPunct(k - 1, .comma) || k == open + 1 || isIdent(k - 1) && text(k - 1) == "each" {
+                let name = text(k)
+                if name == "each" {
+                    k += 1
+                    continue
+                }
+                var constraint: String?
+                if isPunct(k + 1, .colon) {
+                    var e = k + 2
+                    var angle = 0
+                    while e < close {
+                        if isPunct(e, .comma), angle == 0 {
+                            break
+                        }
+                        if tokens[e].kind == .op {
+                            for ch in text(e).utf8 {
+                                if ch == .lessThan {
+                                    angle += 1
+                                } else if ch == .greaterThan, angle > 0 {
+                                    angle -= 1
+                                }
+                            }
+                        }
+                        e += 1
+                    }
+                    constraint = joinTokens(from: k + 2, to: e)
+                    recordTypes(from: k + 2, to: e)
+                    params.append(Blueprint.GenericParameter(name: name, constraint: constraint))
+                    k = e
+                    continue
+                }
+                params.append(Blueprint.GenericParameter(name: name, constraint: nil))
+            }
+            k += 1
+        }
+        return (params, end)
+    }
+
+    mutating func parseFunction(
+        _ k: Int,
+        kind: Blueprint.DeclarationKind,
+        header: Header
+    ) {
+        var n = k + 1
+        let name: String
+        let nameToken: Int
+        switch kind {
+        case .initializer, .deinitializer, .subscript_:
+            name = text(k)
+            nameToken = k
+            if tokens.indices.contains(n), tokens[n].kind == .op, text(n) == "?" || text(n) == "!" {
+                n += 1
+            }
+        default:
+            if isIdent(n) || (n < count && tokens[n].kind == .op) {
+                name = text(n)
+                nameToken = n
+                n += 1
+            } else {
+                i = n
+                return
+            }
+        }
+        let decl = addDeclaration(kind, name: name, nameToken: nameToken, header: header)
+
+        if isOpenAngle(n) {
+            let (generics, after) = parseGenericParameters(n)
+            facts.declarations[decl].genericParameters = generics
+            n = after
+        }
+        if isPunct(n, .openParen) {
+            let (params, after) = parseParameters(n, labelsFromSingleName: kind != .subscript_)
+            facts.declarations[decl].parameters = params
+            n = after
+        }
+
+        var returnType: String?
+        while n < count {
+            if isIdent(n) {
+                let w = text(n)
+                if w == "async" || w == "throws" || w == "rethrows" || w == "reasync" {
+                    n += 1
+                    if w == "throws", isPunct(n, .openParen) {
+                        let close = matchingClose(n)
+                        recordTypes(from: n + 1, to: close)
+                        n = close + 1
+                    }
+                    continue
+                }
+                if w == "where" {
+                    let end = findTypeEnd(from: n + 1, stops: [.brace, .newline])
+                    recordTypes(from: n + 1, to: end)
+                    n = end
+                    continue
+                }
+            }
+            if isOp(n, "->") {
+                let end = findTypeEnd(from: n + 1, stops: [.brace, .newline, .whereWord, .equals])
+                returnType = joinTokens(from: n + 1, to: end).trimmingSpaces()
+                recordTypes(from: n + 1, to: end)
+                n = end
+                continue
+            }
+            break
+        }
+        facts.declarations[decl].typeText = returnType
+
+        var body = n
+        if isNewline(body), !facts.declarations[decl].isRequirement {
+            body = skipNewlines(body)
+        }
+        if isPunct(body, .openBrace) {
+            pendingBody = PendingBody(kind: .function, owner: decl, level: groupStack.count)
+            i = body
+        } else {
+            i = n
+        }
+    }
+
+    mutating func parseParameters(
+        _ open: Int,
+        labelsFromSingleName: Bool
+    ) -> ([Blueprint.Parameter], Int) {
+        let close = matchingClose(open)
+        var params: [Blueprint.Parameter] = []
+        var elementStart = open + 1
+        var k = open + 1
+        var depth = 0
+        var angle = 0
+        while k <= close {
+            let atEnd = k == close
+            var split = atEnd
+            if !atEnd {
+                let t = tokens[k]
+                if t.kind == .punctuation {
+                    let c = bytes[Int(t.start)]
+                    if c == .openParen || c == .openBracket || c == .openBrace {
+                        depth += 1
+                    } else if c == .closeParen || c == .closeBracket || c == .closeBrace {
+                        depth -= 1
+                    } else if c == .comma, depth == 0, angle == 0 {
+                        split = true
+                    }
+                } else if t.kind == .op {
+                    let s = text(k)
+                    if s != "->" {
+                        for ch in s.utf8 {
+                            if ch == .lessThan {
+                                angle += 1
+                            } else if ch == .greaterThan, angle > 0 {
+                                angle -= 1
+                            }
+                        }
+                    }
+                }
+            }
+            if split {
+                if let p = parameter(from: elementStart, to: k, labelsFromSingleName: labelsFromSingleName) {
+                    params.append(p)
+                }
+                elementStart = k + 1
+            }
+            k += 1
+        }
+        return (params, close + 1)
+    }
+
+    mutating func parameter(
+        from start: Int,
+        to end: Int,
+        labelsFromSingleName: Bool
+    ) -> Blueprint.Parameter? {
+        var colon: Int?
+        var depth = 0
+        var k = start
+        while k < end {
+            if tokens[k].kind == .punctuation {
+                let c = bytes[Int(tokens[k].start)]
+                if c == .openParen || c == .openBracket {
+                    depth += 1
+                } else if c == .closeParen || c == .closeBracket {
+                    depth -= 1
+                } else if c == .colon, depth == 0 {
+                    colon = k
+                    break
+                }
+            }
+            k += 1
+        }
+        guard let colon else {
+            let type = joinTokens(from: start, to: end).trimmingSpaces()
+            guard !type.isEmpty else { return nil }
+            recordTypes(from: start, to: end)
+            return Blueprint.Parameter(label: "_", name: "", type: type, hasDefault: false)
+        }
+        var names: [String] = []
+        var j = start
+        while j < colon {
+            if isIdent(j), !isPunct(j - 1, .at) {
+                names.append(text(j))
+            }
+            j += 1
+        }
+        guard !names.isEmpty else { return nil }
+        var typeEnd = end
+        var hasDefault = false
+        j = colon + 1
+        depth = 0
+        while j < end {
+            if tokens[j].kind == .punctuation {
+                let c = bytes[Int(tokens[j].start)]
+                if c == .openParen || c == .openBracket {
+                    depth += 1
+                } else if c == .closeParen || c == .closeBracket {
+                    depth -= 1
+                }
+            }
+            if depth == 0, isOp(j, "=") {
+                typeEnd = j
+                hasDefault = true
+                break
+            }
+            j += 1
+        }
+        let type = joinTokens(from: colon + 1, to: typeEnd).trimmingSpaces()
+        recordTypes(from: colon + 1, to: typeEnd)
+        if hasDefault {
+            var d = typeEnd + 1
+            while d < end {
+                if isIdent(d), !profile.keywords.contains(text(d)), !isArgumentLabelInRange(d) {
+                    recordOccurrence(at: d, hint: .bare)
+                }
+                d += 1
+            }
+        }
+        let label: String
+        let name: String
+        if names.count >= 2 {
+            label = names[0]
+            name = names[1]
+        } else {
+            label = labelsFromSingleName ? names[0] : "_"
+            name = names[0]
+        }
+        return Blueprint.Parameter(label: label, name: name, type: type, hasDefault: hasDefault)
+    }
+
+    func isArgumentLabelInRange(_ k: Int) -> Bool {
+        isPunct(k + 1, .colon) && (isPunct(k - 1, .openParen) || isPunct(k - 1, .comma))
+    }
+
+    mutating func parseBinding(
+        _ k: Int,
+        kind: Blueprint.DeclarationKind,
+        header: Header
+    ) {
+        var n = k + 1
+        while n < count {
+            var names: [(String, Int)] = []
+            if isIdent(n) {
+                names = [(text(n), n)]
+                n += 1
+            } else if isPunct(n, .openParen) {
+                let close = matchingClose(n)
+                var j = n + 1
+                while j < close {
+                    if isIdent(j), text(j) != "_", !profile.keywords.contains(text(j)) {
+                        names.append((text(j), j))
+                    }
+                    j += 1
+                }
+                n = close + 1
+            } else {
+                break
+            }
+            var declarations: [Int] = []
+            for (name, token) in names {
+                declarations.append(addDeclaration(kind, name: name, nameToken: token, header: header))
+            }
+            if isPunct(n, .colon) {
+                let end = findTypeEnd(from: n + 1, stops: [.brace, .newline, .equals, .comma])
+                let typeText = joinTokens(from: n + 1, to: end).trimmingSpaces()
+                recordTypes(from: n + 1, to: end)
+                for d in declarations {
+                    facts.declarations[d].typeText = typeText
+                }
+                n = end
+            }
+            if isOp(n, "=") {
+                var v = n + 1
+                while isIdent(v), text(v) == "try" || text(v) == "await" {
+                    v += 1
+                }
+                if isIdent(v), text(v).first?.isUppercase == true,
+                   isPunct(v + 1, .openParen) || isPunct(v + 1, .dot) || isOpenAngle(v + 1) || isPunct(v + 1, .openBrace) {
+                    for d in declarations {
+                        facts.declarations[d].inferredType = text(v)
+                    }
+                }
+                break
+            }
+            if isPunct(n, .openBrace) {
+                pendingBody = PendingBody(kind: .accessor, owner: declarations.first, level: groupStack.count)
+                break
+            }
+            if isPunct(n, .comma) {
+                n += 1
+                continue
+            }
+            break
+        }
+        i = n
+    }
+
+    mutating func parseEnumCase(
+        _ k: Int,
+        header: Header
+    ) {
+        var n = k + 1
+        while n < count {
+            guard isIdent(n) else { break }
+            let decl = addDeclaration(.enumCase, name: text(n), nameToken: n, header: header)
+            n += 1
+            if isPunct(n, .openParen) {
+                let (params, after) = parseParameters(n, labelsFromSingleName: true)
+                facts.declarations[decl].parameters = params
+                n = after
+            }
+            if isOp(n, "=") {
+                n += 1
+                while n < count, !isPunct(n, .comma), !isNewline(n), !isPunct(n, .closeBrace), !isPunct(n, .semicolon) {
+                    n += 1
+                }
+            }
+            if isPunct(n, .comma) {
+                n += 1
+                continue
+            }
+            break
+        }
+        i = n
+    }
+
+    mutating func parseAlias(
+        _ k: Int,
+        kind: Blueprint.DeclarationKind,
+        header: Header
+    ) {
+        var n = k + 1
+        guard isIdent(n) else {
+            i = n
+            return
+        }
+        let decl = addDeclaration(kind, name: text(n), nameToken: n, header: header)
+        n += 1
+        if isOpenAngle(n) {
+            let (generics, after) = parseGenericParameters(n)
+            facts.declarations[decl].genericParameters = generics
+            n = after
+        }
+        if isPunct(n, .colon) {
+            let end = findTypeEnd(from: n + 1, stops: [.newline, .equals, .brace, .whereWord])
+            facts.declarations[decl].inherits = [joinTokens(from: n + 1, to: end).trimmingSpaces()]
+            recordTypes(from: n + 1, to: end)
+            n = end
+        }
+        if isOp(n, "=") {
+            let end = findTypeEnd(from: n + 1, stops: [.newline, .whereWord])
+            facts.declarations[decl].typeText = joinTokens(from: n + 1, to: end).trimmingSpaces()
+            recordTypes(from: n + 1, to: end)
+            n = end
+        }
+        i = n
+    }
+
+    // MARK: type runs
+
+    func findTypeEnd(
+        from start: Int,
+        stops: Set<TypeStop>
+    ) -> Int {
+        var k = start
+        var depth = 0
+        var angle = 0
+        while k < count {
+            let t = tokens[k]
+            switch t.kind {
+            case .newline:
+                if depth == 0, angle == 0, stops.contains(.newline) {
+                    return k
+                }
+            case .punctuation:
+                let c = bytes[Int(t.start)]
+                if depth == 0, angle == 0 {
+                    if c == .openBrace, stops.contains(.brace) {
+                        return k
+                    }
+                    if c == .comma, stops.contains(.comma) {
+                        return k
+                    }
+                    if c == .closeBrace || c == .semicolon {
+                        return k
+                    }
+                }
+                if c == .openParen || c == .openBracket {
+                    depth += 1
+                } else if c == .closeParen || c == .closeBracket {
+                    if depth == 0 {
+                        return k
+                    }
+                    depth -= 1
+                }
+            case .op:
+                let s = text(k)
+                if s == "->" {
+                    break
+                }
+                if depth == 0, angle == 0, s == "=", stops.contains(.equals) {
+                    return k
+                }
+                for ch in s.utf8 {
+                    if ch == .lessThan {
+                        angle += 1
+                    } else if ch == .greaterThan, angle > 0 {
+                        angle -= 1
+                    }
+                }
+            case .identifier:
+                if depth == 0, angle == 0, stops.contains(.whereWord), text(k) == "where" {
+                    return k
+                }
+            default:
+                break
+            }
+            k += 1
+        }
+        return k
+    }
+
+    mutating func recordTypes(from start: Int, to end: Int) {
+        var k = start
+        while k < end, k < count {
+            if isIdent(k) {
+                let w = text(k)
+                let skip = profile.keywords.contains(w)
+                    || profile.typeWords.contains(w)
+                    || isPunct(k - 1, .at)
+                    || isPunct(k + 1, .colon)
+                if !skip, let o = recordOccurrence(at: k, hint: .type) {
+                    facts.occurrences[o].callLabels = nil
+                    facts.occurrences[o].trailingClosure = false
+                }
+            }
+            k += 1
+        }
+    }
+}
+
+extension String {
+    func trimmingSpaces() -> String {
+        var s = Substring(self)
+        while s.first == " " {
+            s = s.dropFirst()
+        }
+        while s.last == " " {
+            s = s.dropLast()
+        }
+        return String(s)
+    }
+}

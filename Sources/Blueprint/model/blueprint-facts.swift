@@ -1,0 +1,308 @@
+public extension Blueprint {
+    /// The kind of a lexical scope, decided by what opened it.
+    enum ScopeKind: String, Sendable, Codable, Hashable {
+        case file
+        case type
+        case extension_ = "extension"
+        case function
+        case accessor
+        case closure
+        case control
+    }
+
+    struct Scope: Sendable, Codable, Hashable {
+        public var kind: ScopeKind
+        public var parent: Int?
+        /// Index of the declaration whose body this scope is.
+        public var owner: Int?
+        public var line: Int
+
+        public init(
+            kind: ScopeKind,
+            parent: Int?,
+            owner: Int?,
+            line: Int
+        ) {
+            self.kind = kind
+            self.parent = parent
+            self.owner = owner
+            self.line = line
+        }
+    }
+
+    enum DeclarationKind: String, Sendable, Codable, Hashable {
+        case structure = "struct"
+        case classType = "class"
+        case enumeration = "enum"
+        case protocolType = "protocol"
+        case actor
+        case extension_ = "extension"
+        case function = "func"
+        case initializer = "init"
+        case deinitializer = "deinit"
+        case subscript_ = "subscript"
+        case variable = "var"
+        case constant = "let"
+        case enumCase = "case"
+        case typeAlias = "typealias"
+        case associatedType = "associatedtype"
+        case macro
+
+        public var isNominalType: Bool {
+            switch self {
+            case .structure, .classType, .enumeration, .protocolType, .actor:
+                return true
+            default:
+                return false
+            }
+        }
+
+        public var isTypeLike: Bool {
+            isNominalType || self == .typeAlias || self == .associatedType
+        }
+
+        public var isCallable: Bool {
+            switch self {
+            case .function, .initializer, .subscript_, .macro, .enumCase:
+                return true
+            default:
+                return false
+            }
+        }
+
+        public var isValue: Bool {
+            self == .variable || self == .constant
+        }
+    }
+
+    enum Access: String, Sendable, Codable, Hashable {
+        case open
+        case `public`
+        case package
+        case `internal`
+        case `fileprivate`
+        case `private`
+    }
+
+    struct Parameter: Sendable, Codable, Hashable {
+        /// External label; "_" when the call site passes no label.
+        public var label: String
+        /// Internal name, a local inside the body.
+        public var name: String
+        public var type: String
+        public var hasDefault: Bool
+
+        public init(
+            label: String,
+            name: String,
+            type: String,
+            hasDefault: Bool
+        ) {
+            self.label = label
+            self.name = name
+            self.type = type
+            self.hasDefault = hasDefault
+        }
+    }
+
+    struct GenericParameter: Sendable, Codable, Hashable {
+        public var name: String
+        public var constraint: String?
+
+        public init(
+            name: String,
+            constraint: String?
+        ) {
+            self.name = name
+            self.constraint = constraint
+        }
+    }
+
+    struct Attribute: Sendable, Codable, Hashable {
+        public var name: String
+        /// String literal arguments, stored as searchable facts.
+        public var literals: [String]
+
+        public init(
+            name: String,
+            literals: [String]
+        ) {
+            self.name = name
+            self.literals = literals
+        }
+    }
+
+    struct Declaration: Sendable, Codable, Hashable {
+        public var kind: DeclarationKind
+        public var name: String
+        /// Path of the enclosing type ("Shelf", "Outer.Inner"); empty at module level.
+        /// For an extension, `name` holds the extended path and `owner` is empty.
+        public var owner: [String]
+        public var parameters: [Parameter]
+        public var genericParameters: [GenericParameter]
+        /// Annotation of a value, return type of a function, target of an alias.
+        public var typeText: String?
+        /// `let x = Name(…)`: the type a value starts as, when it is spelled.
+        public var inferredType: String?
+        /// Inheritance and conformance list as written.
+        public var inherits: [String]
+        public var access: Access?
+        public var isStatic: Bool
+        public var attributes: [Attribute]
+        /// Scope the declaration sits in.
+        public var scope: Int
+        /// Scope of its body, if it has one.
+        public var body: Int?
+        public var line: Int
+        public var column: Int
+        /// Declared directly in a protocol body.
+        public var isRequirement: Bool
+        /// Declared inside a function, closure or control body: kept for shadowing, not a symbol.
+        public var isLocal: Bool
+
+        public init(
+            kind: DeclarationKind,
+            name: String,
+            owner: [String],
+            scope: Int,
+            line: Int,
+            column: Int
+        ) {
+            self.kind = kind
+            self.name = name
+            self.owner = owner
+            self.parameters = []
+            self.genericParameters = []
+            self.typeText = nil
+            self.inferredType = nil
+            self.inherits = []
+            self.access = nil
+            self.isStatic = false
+            self.attributes = []
+            self.scope = scope
+            self.body = nil
+            self.line = line
+            self.column = column
+            self.isRequirement = false
+            self.isLocal = false
+        }
+
+        /// Labels as a call site writes them: `place(_:at:)`.
+        public var labelSignature: String {
+            guard kind.isCallable, kind != .enumCase || !parameters.isEmpty else {
+                return ""
+            }
+            return "(" + parameters.map { "\($0.label):" }.joined() + ")"
+        }
+
+        /// Labels and spelled types: `(_:Item,at:Int)`. Tells overloads apart at the declaration.
+        public var typedSignature: String {
+            guard kind.isCallable, kind != .enumCase || !parameters.isEmpty else {
+                return ""
+            }
+            return "(" + parameters.map { "\($0.label):\($0.type)" }.joined(separator: ",") + ")"
+        }
+
+        /// Path of the type this declaration's members belong to, if it is a type or extension.
+        public var memberPath: [String]? {
+            if kind == .extension_ {
+                return name.split(separator: ".").map(String.init)
+            }
+            if kind.isNominalType {
+                return owner + [name]
+            }
+            return nil
+        }
+    }
+
+    enum OccurrenceShape: String, Sendable, Codable, Hashable {
+        /// A plain name: `place`, `Item`.
+        case bare
+        /// `receiver.name`.
+        case member
+        /// `.name` with no receiver.
+        case implicitMember
+        /// A name in a type position.
+        case type
+        /// A name in an inheritance list.
+        case inheritance
+        /// The name after `extension`.
+        case extended
+        /// `@Name`.
+        case attribute
+    }
+
+    enum Receiver: Sendable, Codable, Hashable {
+        /// An identifier or a dotted type path: `crate`, `Outer.Inner`.
+        case name(String)
+        case selfValue
+        case selfType
+        case superValue
+        /// `$0`, `$1`.
+        case dollar(String)
+        /// A constructor call: `Shelf().place(…)`, `JSONEncoder().encode(…)`.
+        case constructed(String)
+        /// Anything else: a call result, a subscript, a chain.
+        case expression
+    }
+
+    struct Occurrence: Sendable, Codable, Hashable {
+        public var name: String
+        public var shape: OccurrenceShape
+        public var receiver: Receiver?
+        /// Argument labels when the name is called; "_" for unlabeled arguments.
+        public var callLabels: [String]?
+        public var trailingClosure: Bool
+        public var scope: Int
+        /// The symbol-level declaration the occurrence belongs to.
+        public var context: Int?
+        public var line: Int
+        public var column: Int
+
+        public init(
+            name: String,
+            shape: OccurrenceShape,
+            receiver: Receiver?,
+            callLabels: [String]?,
+            trailingClosure: Bool,
+            scope: Int,
+            context: Int?,
+            line: Int,
+            column: Int
+        ) {
+            self.name = name
+            self.shape = shape
+            self.receiver = receiver
+            self.callLabels = callLabels
+            self.trailingClosure = trailingClosure
+            self.scope = scope
+            self.context = context
+            self.line = line
+            self.column = column
+        }
+    }
+
+    /// Everything the extractor learns from one file. A pure function of its bytes.
+    struct FileFacts: Sendable, Codable, Hashable {
+        public var path: String
+        public var module: String
+        public var imports: [String]
+        public var scopes: [Scope]
+        public var declarations: [Declaration]
+        public var occurrences: [Occurrence]
+        public var lineCount: Int
+
+        public init(
+            path: String,
+            module: String
+        ) {
+            self.path = path
+            self.module = module
+            self.imports = []
+            self.scopes = []
+            self.declarations = []
+            self.occurrences = []
+            self.lineCount = 0
+        }
+    }
+}

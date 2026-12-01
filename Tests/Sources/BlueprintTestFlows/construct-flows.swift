@@ -1,0 +1,242 @@
+import Blueprint
+import TestFlows
+
+/// One fixture per row of the proposal's construct table: what the walker and
+/// the linker do with each Swift construct, and the basis they give it.
+enum ConstructFlows {
+    static let strings = """
+    struct A { func f() {} }
+    struct B { static func g() {} }
+    struct C { static func h() {} }
+    let plain = "A.f() is text, not a call"
+    let mixed = "value \\(A().f()) end"
+    let raw = #"raw \\#(B.g()) "quoted" A.f()"#
+    let multi = \"\"\"
+        A.f() inside text
+        \\(C.h())
+        \"\"\"
+    /* outer /* nested A.f() */ still A.f() */
+    """
+
+    static let shadowing = """
+    struct S {
+        var value = 0
+        func local() {
+            let value = 1
+            _ = value
+        }
+        func member() {
+            _ = value
+        }
+        func parameter(value: Int) {
+            _ = value
+        }
+    }
+    """
+
+    static let implicit = """
+    enum Mode { case fast, slow }
+    func run(_ mode: Mode) {}
+    func go() {
+        run(.fast)
+    }
+    """
+
+    static let alias = """
+    struct Real { func go() {} }
+    typealias Nick = Real
+    func use(_ n: Nick) {
+        n.go()
+    }
+    """
+
+    static let nested = """
+    struct Outer {
+        struct Inner {
+            static func make() {}
+        }
+    }
+    func build() {
+        Outer.Inner.make()
+    }
+    """
+
+    static let conditional = """
+    #if os(macOS)
+    func mac() {}
+    #else
+    func other() {}
+    #endif
+    """
+
+    static let generic = """
+    protocol P { func p() }
+    func use<T: P>(_ t: T) {
+        t.p()
+    }
+    """
+
+    static let labels = """
+    struct L {
+        func label() {}
+        func call(label: Int) {}
+        func test() {
+            call(label: 1)
+        }
+    }
+    """
+
+    static let accessors = """
+    protocol Q {
+        var y: Int { get set }
+    }
+    struct V {
+        var x: Int {
+            get { 1 }
+        }
+    }
+    """
+
+    static let modifiers = """
+    final class K {
+        class func make() -> K { K() }
+        private(set) var count = 0
+        public static let shared = K()
+    }
+    """
+
+    static let cases = """
+    enum E {
+        case a, b(Int)
+        func f() -> Int {
+            switch self {
+            case .a: return 0
+            case .b: return 1
+            }
+        }
+    }
+    """
+
+    static let externalExtension = """
+    extension String {
+        func shout() -> String { self }
+    }
+    func use() {
+        let s: String = ""
+        _ = s.shout()
+        _ = "x".shout()
+    }
+    """
+
+    static let flows: [TestFlow] = [
+        TestFlow("construct-strings", tags: ["construct", "scanner"]) {
+            let index = FixtureWorld.single(strings)
+            let calls = index.edges.filter { $0.name == "f" }
+            try Expect.equal(calls.count, 1, "only the interpolated A().f() is code")
+            try Expect.equal(FixtureWorld.at(index, strings, "let mixed", "f"), "calls A.f() qualified", "interpolation")
+            try Expect.equal(FixtureWorld.at(index, strings, "let raw", "g"), "calls B.g() qualified", "raw interpolation")
+            try Expect.equal(FixtureWorld.at(index, strings, "\\(C.h())", "h"), "calls C.h() qualified", "multiline interpolation")
+            return []
+        },
+
+        TestFlow("construct-shadowing", tags: ["construct", "scope"]) {
+            let index = FixtureWorld.single(shadowing)
+            let lines = shadowing.split(separator: "\n", omittingEmptySubsequences: false)
+            let uses = lines.indices.filter { lines[$0].contains("_ = value") }.map { $0 + 1 }
+            try Expect.equal(FixtureWorld.site(index, "m.swift", uses[0], "value"), "none", "a local shadows the member")
+            try Expect.equal(FixtureWorld.site(index, "m.swift", uses[1], "value"), "references S.value lexical", "member")
+            try Expect.equal(FixtureWorld.site(index, "m.swift", uses[2], "value"), "none", "a parameter shadows the member")
+            return []
+        },
+
+        TestFlow("construct-implicit-member", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(implicit)
+            try Expect.equal(
+                FixtureWorld.at(index, implicit, "run(.fast)", "fast"),
+                "references ?Mode.fast unresolved(implicit member)",
+                "implicit member is listed, not resolved"
+            )
+            try Expect.equal(FixtureWorld.at(index, implicit, "run(.fast)", "run"), "calls run(_:) lexical", "free function")
+            return []
+        },
+
+        TestFlow("construct-alias", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(alias)
+            try Expect.equal(FixtureWorld.at(index, alias, "n.go()", "go"), "calls Real.go() qualified", "alias followed one hop")
+            return []
+        },
+
+        TestFlow("construct-nested", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(nested)
+            try Expect.equal(
+                FixtureWorld.at(index, nested, "Outer.Inner.make()", "make"),
+                "calls Outer.Inner.make() qualified",
+                "dotted type path"
+            )
+            return []
+        },
+
+        TestFlow("construct-conditional", tags: ["construct", "scanner"]) {
+            let index = FixtureWorld.single(conditional)
+            let names = Set(index.symbols.map(\.name))
+            try Expect.true(names.contains("mac") && names.contains("other"), "both branches are extracted")
+            try Expect.equal(index.edges.filter { $0.name == "os" }.count, 0, "the condition is not code")
+            return []
+        },
+
+        TestFlow("construct-generic", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(generic)
+            try Expect.equal(FixtureWorld.at(index, generic, "t.p()", "p"), "calls P.p() dispatch", "constraint gives dispatch")
+            return []
+        },
+
+        TestFlow("construct-argument-labels", tags: ["construct", "scanner"]) {
+            let index = FixtureWorld.single(labels)
+            try Expect.equal(FixtureWorld.at(index, labels, "call(label: 1)", "label"), "none", "an argument label is not a reference")
+            try Expect.equal(FixtureWorld.at(index, labels, "call(label: 1)", "call"), "calls L.call(label:) lexical", "the call itself")
+            return []
+        },
+
+        TestFlow("construct-accessors", tags: ["construct", "scanner"]) {
+            let index = FixtureWorld.single(accessors)
+            let names = Set(index.edges.map(\.name))
+            try Expect.false(names.contains("get") || names.contains("set"), "accessor words are not names")
+            let y = try FixtureWorld.symbol(index, "Q.y")
+            try Expect.true(index.symbols[y].isRequirement, "protocol property is a requirement")
+            return []
+        },
+
+        TestFlow("construct-modifiers", tags: ["construct", "declarations"]) {
+            let index = FixtureWorld.single(modifiers)
+            let make = try FixtureWorld.symbol(index, "K.make")
+            try Expect.equal(index.symbols[make].kind, .function, "class func is a function")
+            let count = try FixtureWorld.symbol(index, "K.count")
+            try Expect.isNil(index.symbols[count].access, "private(set) leaves the getter's access alone")
+            let shared = try FixtureWorld.symbol(index, "K.shared")
+            try Expect.equal(index.symbols[shared].access, .public, "access modifier")
+            return []
+        },
+
+        TestFlow("construct-enum-cases", tags: ["construct", "declarations"]) {
+            let index = FixtureWorld.single(ConstructFlows.cases)
+            let found = index.symbols.filter { $0.kind == .enumCase }.map(\.display).sorted()
+            try Expect.equal(found, ["E.a", "E.b(_:)"], "enum cases are symbols; switch cases are patterns")
+            return []
+        },
+
+        TestFlow("construct-external-extension", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(externalExtension)
+            try Expect.equal(
+                FixtureWorld.at(index, externalExtension, "s.shout()", "shout"),
+                "calls String.shout() qualified",
+                "member of an external type through a spelled type"
+            )
+            try Expect.equal(
+                FixtureWorld.at(index, externalExtension, "\"x\".shout()", "shout"),
+                "calls ?String.shout() unresolved(receiver)",
+                "a literal receiver is listed, not resolved"
+            )
+            return []
+        },
+    ]
+}

@@ -1,0 +1,63 @@
+// swift-tools-version: 6.2
+
+import PackageDescription
+
+let package = Package(
+    name: "Blueprint",
+    platforms: [.macOS(.v13)],
+    products: [
+        .library(name: "Blueprint", targets: ["Blueprint"]),
+        .library(name: "BlueprintText", targets: ["BlueprintText"]),
+        .executable(name: "blueprint", targets: ["BlueprintCLI"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/swift-lco/IO.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Readers.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Path.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Search.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Arguments.git", branch: "master"),
+    ],
+    targets: [
+        .target(
+            name: "Blueprint",
+            dependencies: [
+                .product(name: "IO", package: "IO"),
+                .product(name: "Readers", package: "Readers"),
+                .product(name: "Path", package: "Path"),
+                .product(name: "Search", package: "Search"),
+            ],
+            path: "Sources/Blueprint"
+        ),
+        .target(
+            name: "BlueprintText",
+            dependencies: [
+                "Blueprint",
+            ],
+            path: "Sources/BlueprintText"
+        ),
+        .executableTarget(
+            name: "BlueprintCLI",
+            dependencies: [
+                "Blueprint",
+                "BlueprintText",
+                .product(name: "Arguments", package: "Arguments"),
+            ],
+            path: "Sources/BlueprintCLI"
+        ),
+    ],
+    swiftLanguageModes: [.v6]
+)
+
+for target in package.targets {
+    switch target.type {
+    case .regular, .executable, .test, .macro:
+        var settings = target.swiftSettings ?? []
+        settings.append(.treatAllWarnings(as: .error))
+        settings.append(.unsafeFlags(["-continue-building-after-errors"]))
+        target.swiftSettings = settings
+    case .plugin, .system, .binary:
+        break
+    @unknown default:
+        break
+    }
+}
