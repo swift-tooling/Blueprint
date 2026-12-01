@@ -1409,6 +1409,20 @@ private struct Walker {
                 k = before
                 continue
             }
+            // `xs.filter { … }.count`: a trailing closure after a member or call.
+            if isPunct(k, .closeBrace), let open = matchingOpen(k), open > 0,
+               (isIdent(open - 1) && isPunct(open - 2, .dot)) || isPunct(open - 1, .closeParen) {
+                if isIdent(open - 1) {
+                    reversed.append(.call([Blueprint.ChainStep.trailingClosure]))
+                    k = open - 1
+                } else if let parenOpen = matchingOpen(open - 1), parenOpen > 0 {
+                    reversed.append(.call(parseCallLabels(parenOpen).0 + [Blueprint.ChainStep.trailingClosure]))
+                    k = parenOpen - 1
+                } else {
+                    return nil
+                }
+                continue
+            }
             // `Outer<T>.Inner(…)`: generic arguments after a type name.
             if tokens[k].kind == .op, text(k).hasSuffix(">"), let open = matchingAngle(closingAt: k), open > 0, isIdent(open - 1) {
                 k = open - 1
@@ -1475,6 +1489,18 @@ private struct Walker {
             }
             if isPunct(k, .openBracket) {
                 steps.append(.subscript_)
+                k = matchingClose(k) + 1
+                continue
+            }
+            // `xs.filter { … }`: a trailing closure is the call's last argument.
+            // (`{}` marks the trailing closure so overloads narrow correctly.)
+            if !braceEnds, isPunct(k, .openBrace), case .member? = steps.last {
+                steps.append(.call([Blueprint.ChainStep.trailingClosure]))
+                k = matchingClose(k) + 1
+                continue
+            }
+            if !braceEnds, isPunct(k, .openBrace), case let .call(labels)? = steps.last {
+                steps[steps.count - 1] = .call(labels + [Blueprint.ChainStep.trailingClosure])
                 k = matchingClose(k) + 1
                 continue
             }

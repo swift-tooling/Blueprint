@@ -289,6 +289,14 @@ public extension Blueprint {
 
     /// One step of a value chain, read left to right.
     enum ChainStep: Sendable, Codable, Hashable {
+        /// The label a `.call` ends with when a trailing closure follows.
+        public static let trailingClosure = "{}"
+
+        /// A call's labels without the trailing-closure mark, and whether it was there.
+        public static func split(_ labels: [String]) -> ([String], Bool) {
+            labels.last == trailingClosure ? (Array(labels.dropLast()), true) : (labels, false)
+        }
+
         /// The head: a value, a type or a function name; `self`.
         case name(String)
         /// `.member`

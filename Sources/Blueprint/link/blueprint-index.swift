@@ -1025,7 +1025,8 @@ private struct Linker {
         file f: Int,
         scope: Int,
         context: Int?,
-        depth: Int = 0
+        depth: Int = 0,
+        before: (line: Int, column: Int)? = nil
     ) -> ValueType? {
         let facts = files[f]
         func written(_ text: String?) -> ValueType? {
@@ -1036,7 +1037,9 @@ private struct Linker {
                 return ValueType(type: TypeRef(text: text, file: df, scope: d.scope), inferred: false)
             }
             guard let steps = d.initializer,
-                  let type = chainType(steps, file: df, scope: d.scope, context: nil, depth: depth + 1)
+                  // Typed as of its declaration: `let probes = probes.filter {…}`
+                  // reads the outer `probes`.
+                  let type = chainType(steps, file: df, scope: d.scope, context: nil, depth: depth + 1, before: (d.line, d.column))
             else { return nil }
             return ValueType(type: type, inferred: true)
         }
@@ -1047,7 +1050,7 @@ private struct Linker {
         while let s = current {
             // `if let x {` over a property or parameter points back at the
             // outer `x`: look past it.
-            if let local = local(named: name, scope: s, file: f), !isShorthandOverOuter(local, named: name, file: f) {
+            if let local = local(named: name, scope: s, file: f, before: before), !isShorthandOverOuter(local, named: name, file: f) {
                 return declared(facts.declarations[local], file: f)
             }
             let sc = facts.scopes[s]
@@ -1076,12 +1079,13 @@ private struct Linker {
     }
 
     /// The latest local named `name` declared in `scope` before the current site.
-    func local(named name: String, scope: Int, file f: Int) -> Int? {
+    func local(named name: String, scope: Int, file f: Int, before: (line: Int, column: Int)? = nil) -> Int? {
         guard let declared = locals[f][scope]?[name] else { return nil }
+        let limit = before.map { $0 < currentSite ? $0 : currentSite } ?? currentSite
         return declared.last { index in
             let d = files[f].declarations[index]
             let visible = d.visibleFrom.map { ($0.line, $0.column) } ?? (d.line, d.column)
-            return visible <= currentSite
+            return visible <= limit && (before == nil || (d.line, d.column) < limit)
         }
     }
 
@@ -1305,7 +1309,8 @@ private struct Linker {
         file f: Int,
         scope: Int,
         context: Int?,
-        depth: Int = 0
+        depth: Int = 0,
+        before: (line: Int, column: Int)? = nil
     ) -> TypeRef? {
         guard depth < 6, case let .name(head)? = steps.first else { return nil }
         var i = 1
@@ -1321,12 +1326,13 @@ private struct Linker {
                 i += 1
             }
         } else if case let .call(labels)? = steps[safe: i] {
-            let resolution = resolveBare(head, file: f, scope: scope, context: context, labels: labels, trailing: false)
+            let (plain, trailing) = Blueprint.ChainStep.split(labels)
+            let resolution = resolveBare(head, file: f, scope: scope, context: context, labels: plain, trailing: trailing)
             if case let .resolved(callee, _) = resolution {
                 current = resultType(of: callee, called: true, depth: depth)
             } else if case let .candidates(ids) = resolution, let common = commonResult(of: ids, called: true, depth: depth) {
                 current = common
-            } else if let value = valueType(of: head, file: f, scope: scope, context: context, depth: depth + 1),
+            } else if let value = valueType(of: head, file: f, scope: scope, context: context, depth: depth + 1, before: before),
                       let result = Self.functionResult(value.type.text) {
                 // `build()` with `build: () throws -> [X]`.
                 current = value.type.with(result)
@@ -1335,7 +1341,7 @@ private struct Linker {
             }
             i += 1
         } else {
-            current = valueType(of: head, file: f, scope: scope, context: context, depth: depth + 1)?.type
+            current = valueType(of: head, file: f, scope: scope, context: context, depth: depth + 1, before: before)?.type
         }
 
         while i < steps.count, let type = current {
@@ -1481,7 +1487,8 @@ private struct Linker {
         if found.isEmpty {
             return known()
         }
-        switch narrow(found, labels: labels, trailing: false, base: .inferred) {
+        let (plain, trailing) = labels.map(Blueprint.ChainStep.split) ?? ([], false)
+        switch narrow(found, labels: labels == nil ? nil : plain, trailing: trailing, base: .inferred) {
         case let .resolved(member, _), let .dispatch(member):
             return resultType(of: member, called: labels != nil, depth: depth)
         case let .candidates(ids):
@@ -1529,7 +1536,7 @@ private struct Linker {
                 return here.with(text)
             }
             guard let steps = d.initializer else { return nil }
-            return chainType(steps, file: s.file, scope: d.scope, context: nil, depth: depth + 1)
+            return chainType(steps, file: s.file, scope: d.scope, context: nil, depth: depth + 1, before: (d.line, d.column))
         default:
             return d.kind.isNominalType ? typeRef(of: symbol) : nil
         }
