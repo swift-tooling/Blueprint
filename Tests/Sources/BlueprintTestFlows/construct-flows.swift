@@ -191,6 +191,10 @@ enum ConstructFlows {
                 _ = e.kind
             }
         }
+        func optionals(one: Edge?, many: [Edge]?) {
+            _ = one.map { $0.weight }
+            _ = many?.map { $0.kind }
+        }
         func shadow(edges: [Edge]) {
             let edges = edges.filter { $0.weight > 0 }
             for edge in edges {
@@ -500,6 +504,8 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, closures, "_ = edge.kind", "kind"), "references Edge.kind inferred", "a local shadowing a parameter in its own initializer")
             try Expect.equal(FixtureWorld.at(index, closures, "_ = hunk.weight", "weight"), "references Edge.weight inferred", "a local named like the method it calls")
             try Expect.equal(FixtureWorld.at(index, closures, "_ = e.kind", "kind"), "references Edge.kind inferred", "a range subscript is a slice")
+            try Expect.equal(FixtureWorld.at(index, closures, "one.map { $0.weight }", "weight"), "references Edge.weight inferred", "Optional.map passes the wrapped value")
+            try Expect.equal(FixtureWorld.at(index, closures, "many?.map { $0.kind }", "kind"), "references Edge.kind inferred", "optional chaining then map over elements")
             try Expect.equal(FixtureWorld.at(index, closures, "ch == .lessThan", "lessThan"), "references UInt8.lessThan inferred", "String.utf8 elements, known to the profile")
             try Expect.equal(FixtureWorld.at(index, closures, "i, e in e.weight", "weight"), "references Edge.weight inferred", "enumerated closure element")
             try Expect.equal(FixtureWorld.at(index, closures, "[(\"x\", .a)", "a"), "references Kind.a inferred", "tuple element of a typed array")

@@ -401,7 +401,10 @@ private struct Walker {
            receiver[receiver.count - 2] == .member("enumerated"), receiver[receiver.count - 1] == .call([]) {
             return [nil, Array(receiver.dropLast(2)) + [.element]]
         }
-        let element = receiver + [.element]
+        // `x.map {` on an optional passes the wrapped value; `x?.map {` chains.
+        let chained = isPostfixUnwrap(method - 2)
+        let step: Blueprint.ChainStep = !chained && ["map", "flatMap"].contains(text(method)) ? .mapped : .element
+        let element = receiver + [step]
         return positions.map { $0 ? element : nil }
     }
 

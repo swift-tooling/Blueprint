@@ -309,6 +309,9 @@ public extension Blueprint {
         case slice
         /// One element of a sequence: what `for x in` binds.
         case element
+        /// What `x.map {` / `x.flatMap {` hands its closure: the wrapped value
+        /// when `x` is optional, an element when it is a sequence.
+        case mapped
         /// Payload `position` of enum case `name`: what `case .name(let x)` binds.
         case payload(String, Int)
     }

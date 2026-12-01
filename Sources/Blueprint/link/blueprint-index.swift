@@ -1366,6 +1366,10 @@ private struct Linker {
             case .element:
                 current = Self.elementType(of: type.text).map(type.with)
                 i += 1
+            case .mapped:
+                let text = type.text.trimmingSpaces()
+                current = text.hasSuffix("?") ? type.with(Self.unwrapped(text)) : Self.elementType(of: text).map(type.with)
+                i += 1
             case let .payload(name, position):
                 current = payloadType(name, position: position, of: type)
                 i += 1
