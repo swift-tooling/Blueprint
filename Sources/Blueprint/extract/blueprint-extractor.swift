@@ -336,6 +336,22 @@ private struct Walker {
         }
     }
 
+    func isBackslash(_ k: Int) -> Bool {
+        k >= 0 && k < count && tokens[k].kind == .punctuation && bytes[Int(tokens[k].start)] == 0x5C
+    }
+
+    /// `\` at `b` starting a rootless key path passed to an element method:
+    /// the element's chain (`xs.map(\.name)` → xs, element).
+    func keyPathRoot(at b: Int) -> [Blueprint.ChainStep]? {
+        guard let (opener, position) = enclosingOpener(before: b), isPunct(opener, .openParen), position == 0 else { return nil }
+        let method = opener - 1
+        guard isIdent(method), isPunct(method - 1, .dot),
+              Self.elementParameters[text(method)]?.first == true,
+              let receiver = chain(endingAt: method - 2, minimum: 1)
+        else { return nil }
+        return receiver + [.element]
+    }
+
     /// Collection methods whose closure parameters are elements, by position.
     static let elementParameters: [String: [Bool]] = [
         "map": [true], "compactMap": [true], "flatMap": [true], "filter": [true], "forEach": [true],
@@ -466,6 +482,19 @@ private struct Walker {
         facts.declarations.append(d)
     }
 
+    /// `.name(…)` at a case pattern's paren `open`: the subject's chain and
+    /// the payload position, when the subject is known.
+    func payloadInitializer(parenAt open: Int, position: Int) -> [Blueprint.ChainStep]? {
+        let name = open - 1
+        guard isIdent(name), isPunct(name - 1, .dot) else { return nil }
+        switch expectation(forImplicitAt: name) {
+        case let .caseOf(steps)?, let .value(steps)?:
+            return steps + [.payload(text(name), position)]
+        default:
+            return nil
+        }
+    }
+
     /// The latest local named `name` visible from the current scope.
     func visibleLocal(named name: String) -> Int? {
         var chain: Set<Int> = []
@@ -505,7 +534,9 @@ private struct Walker {
                 typeText = joinTokens(from: n + 2, to: end)
             }
             let name = text(n)
-            let shorthand = typeText == nil
+            // Inside parentheses `let a,` binds a payload, not an `if let a,` shorthand.
+            let inParens = groupStack.last == .openParen
+            let shorthand = typeText == nil && !inParens
                 && (isPunct(n + 1, .comma) || isPunct(n + 1, .openBrace) || isNewline(n + 1) || (isIdent(n + 1) && text(n + 1) == "else"))
             // `if let x {`: the same value, unwrapped; copy what the shadowed local knows.
             let shadowed = shorthand ? visibleLocal(named: name) : nil
@@ -517,6 +548,10 @@ private struct Walker {
             let declared = facts.declarations.count - 1
             if typeText == nil, isOp(n + 1, "="), let steps = chain(startingAt: n + 2, braceEnds: true) {
                 facts.declarations[declared].initializer = steps
+            } else if typeText == nil, inParens, let (open, position) = enclosingOpener(before: n),
+                      let steps = payloadInitializer(parenAt: open, position: position) {
+                // `case .some(let x)`
+                facts.declarations[declared].initializer = steps
             } else if shorthand {
                 facts.declarations[declared].initializer = shadowed.map { facts.declarations[$0].initializer } ?? [.name(name)]
             }
@@ -526,9 +561,22 @@ private struct Walker {
         if isPunct(n, .openParen) {
             let close = matchingClose(n)
             var k = n + 1
+            var position = 0
+            var depth = 0
             while k < close {
+                if isPunct(k, .openParen) || isPunct(k, .openBracket) {
+                    depth += 1
+                } else if isPunct(k, .closeParen) || isPunct(k, .closeBracket) {
+                    depth -= 1
+                } else if depth == 0, isPunct(k, .comma) {
+                    position += 1
+                }
                 if isIdent(k), text(k) != "_", !isHardKeyword(text(k)), !isPunct(k + 1, .colon) {
                     addLocal(text(k), at: k)
+                    // `case let .pair(a, b)`: a and b take the payload's types.
+                    if depth == 0, let steps = payloadInitializer(parenAt: n, position: position) {
+                        facts.declarations[facts.declarations.count - 1].initializer = steps
+                    }
                 }
                 k += 1
             }
@@ -688,7 +736,11 @@ private struct Walker {
                     }
                 case .punctuation:
                     let c = bytes[Int(tokens[r].start)]
-                    if c == .closeParen {
+                    if isBackslash(r) {
+                        // `\.name` in `xs.map(\.name)`: a member of the element.
+                        shape = .member
+                        receiver = keyPathRoot(at: r).map { .chain($0) } ?? .expression
+                    } else if c == .closeParen {
                         shape = .member
                         receiver = constructedReceiver(closingAt: r)
                     } else if c == .closeBracket || c == .closeBrace {
@@ -808,6 +860,11 @@ private struct Walker {
         guard let (opener, _) = enclosingOpener(before: start) else { return nil }
         let c = bytes[Int(tokens[opener].start)]
         if c == .openBrace {
+            // `func f() -> T { .x(…) }`, `var v: T { .x }`: the body's first
+            // expression is its value (single-expression body).
+            if p == opener {
+                return .bodyValue
+            }
             // `case .a, .b:` continues a case list.
             if isPunct(p, .comma), let caseAt = caseKeyword(before: p) {
                 return caseExpectation(caseAt: caseAt, member: start + 1)
@@ -1206,6 +1263,12 @@ private struct Walker {
             var d = k - 1
             while d >= 0, isNewline(d) {
                 d -= 1
+            }
+            if d >= 1, isPunct(d, .dot), isBackslash(d - 1) {
+                // `\.a.b`: the key path's root is an element of the call's receiver.
+                guard let root = keyPathRoot(at: d - 1) else { return nil }
+                reversed.append(.member(word))
+                return root + reversed.reversed()
             }
             if d >= 0, isPunct(d, .dot) {
                 reversed.append(.member(word))
@@ -1911,6 +1974,10 @@ private struct Walker {
         while j < colon {
             if isIdent(j), !isPunct(j - 1, .at) {
                 names.append(text(j))
+            } else if isIdent(j), let o = recordOccurrence(at: j, hint: .attribute) {
+                // `@Builder _ build: …`: the attribute names a type.
+                facts.occurrences[o].shape = .attribute
+                facts.occurrences[o].callLabels = nil
             }
             j += 1
         }
@@ -2158,14 +2225,25 @@ private struct Walker {
 
     mutating func recordTypes(from start: Int, to end: Int) {
         var k = start
+        // Open groups: `[` (array or dictionary type) or `(` (tuple or function type).
+        var groups: [UInt8] = []
         while k < end, k < count {
+            if isPunct(k, .openBracket) || isPunct(k, .openParen) {
+                groups.append(bytes[Int(tokens[k].start)])
+            } else if isPunct(k, .closeBracket) || isPunct(k, .closeParen), !groups.isEmpty {
+                groups.removeLast()
+            }
             if isIdent(k) {
                 let w = text(k)
+                // `name:` labels a tuple or function element, but in `[Key: Value]` the key is a type.
+                let label = isPunct(k + 1, .colon) && groups.last != .openBracket
                 let skip = profile.keywords.contains(w)
                     || profile.typeWords.contains(w)
-                    || isPunct(k - 1, .at)
-                    || isPunct(k + 1, .colon)
-                if !skip, let o = recordOccurrence(at: k, hint: .type) {
+                    || label
+                if !skip, let o = recordOccurrence(at: k, hint: isPunct(k - 1, .at) ? .attribute : .type) {
+                    if isPunct(k - 1, .at) {
+                        facts.occurrences[o].shape = .attribute
+                    }
                     facts.occurrences[o].callLabels = nil
                     facts.occurrences[o].trailingClosure = false
                 }

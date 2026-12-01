@@ -271,6 +271,9 @@ public extension Blueprint {
         case caseOf([ChainStep])
         /// `return .x`: the enclosing function's return type.
         case returned
+        /// The first expression of a body: a single-expression function or
+        /// getter returns it (`var v: T { .x }`).
+        case bodyValue
         /// An element of an array or set literal whose type is expected.
         indirect case element(Expectation)
         /// A value in a dictionary literal whose type is expected.
@@ -293,6 +296,8 @@ public extension Blueprint {
         case subscript_
         /// One element of a sequence: what `for x in` binds.
         case element
+        /// Payload `position` of enum case `name`: what `case .name(let x)` binds.
+        case payload(String, Int)
     }
 
     /// A named argument label and where it is written.

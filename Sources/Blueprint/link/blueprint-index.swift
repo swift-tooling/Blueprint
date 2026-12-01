@@ -164,14 +164,18 @@ private struct Linker {
     var membersByPath: [String: [String: [Int]]] = [:]
     var topLevel: [String: [String: [Int]]] = [:]
     var symbolsByName: [String: [Int]] = [:]
-    /// Locals per file, per scope: name → declaration index.
-    var locals: [[Int: [String: Int]]]
+    /// Locals per file, per scope: name → declaration indices in source order.
+    var locals: [[Int: [String: [Int]]]]
+    /// Where the occurrence being resolved sits: a local is visible from
+    /// its declaration on (`case .a(let x):` … `case .b(let x):` in one scope).
+    var currentSite = (line: Int.max, column: Int.max)
     /// Type path → protocols and superclasses (symbol ids), transitive.
     var supertypes: [String: [Int]] = [:]
     /// Extension declaration → the type it extends.
     var extensionTargets: [Int: [Int: Int]] = [:]
     /// The language's data: library member types for chains.
     let profile: Blueprint.Profile
+    var literalExpressible: Set<Int> = []
 
     init(
         files: [Blueprint.FileFacts],
@@ -185,9 +189,9 @@ private struct Linker {
         self.moduleNames = Set(modules.map(\.name))
         self.symbolByDeclaration = files.map { Array(repeating: nil, count: $0.declarations.count) }
         self.locals = files.map { facts in
-            var table: [Int: [String: Int]] = [:]
+            var table: [Int: [String: [Int]]] = [:]
             for (index, d) in facts.declarations.enumerated() where d.isLocal {
-                table[d.scope, default: [:]][d.name] = index
+                table[d.scope, default: [:]][d.name, default: []].append(index)
             }
             return table
         }
@@ -198,8 +202,24 @@ private struct Linker {
     mutating func link() {
         assignSymbols()
         resolveSupertypes()
+        findLiteralExpressible()
         resolveOccurrences()
         linkImplementations()
+    }
+
+    /// Types conforming to an `ExpressibleBy…Literal` protocol, in their
+    /// declaration or an extension.
+    mutating func findLiteralExpressible() {
+        for (f, facts) in files.enumerated() {
+            for (d, decl) in facts.declarations.enumerated()
+            where decl.inherits.contains(where: { $0.hasPrefix("ExpressibleBy") }) {
+                if decl.kind == .extension_, let target = extensionTargets[f]?[d] {
+                    literalExpressible.insert(target)
+                } else if let symbol = symbolByDeclaration[f][d] {
+                    literalExpressible.insert(symbol)
+                }
+            }
+        }
     }
 
     mutating func assignSymbols() {
@@ -286,6 +306,7 @@ private struct Linker {
         for (f, facts) in files.enumerated() {
             occurrenceTargets = Array(repeating: nil, count: facts.occurrences.count)
             for (o, occurrence) in facts.occurrences.enumerated() {
+                currentSite = (occurrence.line, occurrence.column)
                 let resolution = resolve(occurrence, file: f)
                 switch resolution {
                 case let .resolved(target, _), let .dispatch(target):
@@ -319,6 +340,11 @@ private struct Linker {
         // leaves the memberwise initializer in place.
         let fitting = inits.filter { matches(symbol: $0, labels: labels, trailing: occurrence.trailingClosure) }
         guard fitting.count == 1 else { return }
+        // `Name("x")` on a literal-expressible type is literal coercion
+        // (`init(stringLiteral:)`), which the argument's kind decides.
+        if labels == ["_"], literalExpressible.contains(type) {
+            return
+        }
         let initializer = fitting[0]
         let kind: Blueprint.BasisKind = inits.count > 1 ? .labels : .lexical
         var source: Int?
@@ -682,7 +708,7 @@ private struct Linker {
         }
         var current: Int? = scope
         while let s = current {
-            if let local = locals[f][s]?[name], !isShorthandOverOuter(local, named: name, file: f) {
+            if let local = local(named: name, scope: s, file: f), !isShorthandOverOuter(local, named: name, file: f) {
                 return .local
             }
             let sc = facts.scopes[s]
@@ -698,6 +724,12 @@ private struct Linker {
                 if let path = d.memberPath?.joined(separator: ".") {
                     let found = inheritedMembers(of: path, named: name, file: f)
                     if !found.isEmpty {
+                        // Inside a protocol or its extension, `f()` on self is
+                        // dynamic: the requirement, not a default implementation.
+                        if typesByPath[path]?.first.map({ symbols[$0].kind == .protocolType }) == true,
+                           let requirement = requirement(in: found, labels: labels, trailing: trailing) {
+                            return .dispatch(requirement)
+                        }
                         return narrow(found, labels: labels, trailing: trailing, base: .lexical)
                     }
                     if let nested = typesByPath[path + "." + name], !nested.isEmpty {
@@ -760,6 +792,16 @@ private struct Linker {
                     }
                     return lookup(name, inPath: fullPath(type), typeSymbol: type, file: f, labels: labels, trailing: trailing)
                 }
+                // `P.Value` with `P: Proto`: the associated type or static on the protocol.
+                if isGenericParameter(receiverName, file: f, scope: scope, context: context),
+                   let constraint = genericConstraint(receiverName, file: f, scope: scope, context: context),
+                   let constraintName = Self.normalizedTypeName(constraint),
+                   let type = resolveType(constraintName, file: f, scope: scope, context: context) {
+                    if let nested = typesByPath[fullPath(type) + "." + name], !nested.isEmpty {
+                        return narrow(nested, labels: labels, trailing: trailing, base: .qualified)
+                    }
+                    return lookup(name, inPath: fullPath(type), typeSymbol: type, file: f, labels: labels, trailing: trailing)
+                }
                 if moduleNames.contains(receiverName) {
                     let found = topLevel[receiverName]?[name] ?? []
                     return found.isEmpty ? .external : narrow(found, labels: labels, trailing: trailing, base: .qualified)
@@ -789,11 +831,15 @@ private struct Linker {
         labels: [String]?,
         trailing: Bool
     ) -> Resolution {
-        guard let typeName = Self.normalizedTypeName(type.text) else {
-            return .unresolved("receiver type", memberCandidates(named: name))
-        }
         if let owner = resolve(type) {
             return lookup(name, inPath: fullPath(owner), typeSymbol: owner, file: f, labels: labels, trailing: trailing, base: base)
+        }
+        // `[E]`, `[K: V]` and other library types this package extends.
+        if let path = memberPath(of: type), !inheritedMembers(of: path, named: name, file: f).isEmpty {
+            return lookup(name, inPath: path, typeSymbol: nil, file: f, labels: labels, trailing: trailing, base: base)
+        }
+        guard let typeName = Self.normalizedTypeName(type.text) else {
+            return .unresolved("receiver type", memberCandidates(named: name))
         }
         if isGenericParameter(typeName, file: type.file, scope: type.scope, context: nil) {
             return .unresolved("generic receiver", memberCandidates(named: name))
@@ -835,12 +881,22 @@ private struct Linker {
         guard !found.isEmpty else {
             return .unresolved("no member \(name) on \(path)", memberCandidates(named: name))
         }
-        let result = narrow(found, labels: labels, trailing: trailing, base: base)
         let receiverIsProtocol = typeSymbol.map { symbols[$0].kind == .protocolType } ?? false
+        if receiverIsProtocol, let requirement = requirement(in: found, labels: labels, trailing: trailing) {
+            return .dispatch(requirement)
+        }
+        let result = narrow(found, labels: labels, trailing: trailing, base: base)
         if receiverIsProtocol, case let .resolved(target, _) = result, symbols[target].isRequirement {
             return .dispatch(target)
         }
         return result
+    }
+
+    /// The one protocol requirement among `found` the labels fit, if any.
+    func requirement(in found: [Int], labels: [String]?, trailing: Bool) -> Int? {
+        let requirements = Array(Set(found.filter { symbols[$0].isRequirement }))
+        let fitting = labels.map { l in requirements.filter { matches(symbol: $0, labels: l, trailing: trailing) } } ?? requirements
+        return fitting.count == 1 ? fitting[0] : nil
     }
 
     func narrow(
@@ -871,6 +927,13 @@ private struct Linker {
         let types = unique.filter { symbols[$0].kind.isTypeLike }
         if types.count == 1, labels == nil {
             return .resolved(types[0], base)
+        }
+        // Not called: one property among functions of the same base name.
+        if labels == nil {
+            let values = unique.filter { symbols[$0].kind == .variable || symbols[$0].kind == .constant }
+            if values.count == 1, unique.allSatisfy({ $0 == values[0] || symbols[$0].kind == .function }) {
+                return .resolved(values[0], base)
+            }
         }
         return .candidates(unique)
     }
@@ -973,7 +1036,7 @@ private struct Linker {
         while let s = current {
             // `if let x {` over a property or parameter points back at the
             // outer `x`: look past it.
-            if let local = locals[f][s]?[name], !isShorthandOverOuter(local, named: name, file: f) {
+            if let local = local(named: name, scope: s, file: f), !isShorthandOverOuter(local, named: name, file: f) {
                 return declared(facts.declarations[local], file: f)
             }
             let sc = facts.scopes[s]
@@ -1001,6 +1064,15 @@ private struct Linker {
         return nil
     }
 
+    /// The latest local named `name` declared in `scope` before the current site.
+    func local(named name: String, scope: Int, file f: Int) -> Int? {
+        guard let declared = locals[f][scope]?[name] else { return nil }
+        return declared.last { index in
+            let d = files[f].declarations[index]
+            return (d.line, d.column) <= currentSite
+        }
+    }
+
     /// `if let x {` where `x` is a property or parameter: the binding stands
     /// for the outer `x` (renaming it renames this), so lookups go past it.
     func isShorthandOverOuter(_ local: Int, named name: String, file f: Int) -> Bool {
@@ -1025,6 +1097,10 @@ private struct Linker {
         case let .value(steps), let .caseOf(steps):
             return chainType(steps, file: f, scope: occurrence.scope, context: occurrence.context)
         case .returned:
+            return returnType(for: occurrence, file: f)
+        case .bodyValue:
+            let kind = files[f].scopes[occurrence.scope].kind
+            guard kind == .function || kind == .accessor else { return nil }
             return returnType(for: occurrence, file: f)
         case let .written(text):
             return TypeRef(text: text, file: f, scope: occurrence.scope)
@@ -1164,7 +1240,7 @@ private struct Linker {
     func localFunction(named name: String, file f: Int, scope: Int) -> Int? {
         var current: Int? = scope
         while let s = current {
-            if let local = locals[f][s]?[name], files[f].declarations[local].kind == .function {
+            if let local = local(named: name, scope: s, file: f), files[f].declarations[local].kind == .function {
                 return local
             }
             current = files[f].scopes[s].parent
@@ -1253,6 +1329,9 @@ private struct Linker {
             case .element:
                 current = Self.elementType(of: type.text).map(type.with)
                 i += 1
+            case let .payload(name, position):
+                current = payloadType(name, position: position, of: type)
+                i += 1
             }
         }
         return current
@@ -1290,7 +1369,14 @@ private struct Linker {
         if let owner = resolve(type) {
             return fullPath(owner)
         }
-        guard let name = Self.normalizedTypeName(Self.unwrapped(type.text)), membersByPath[name] != nil else { return nil }
+        let bare = Self.unwrapped(type.text)
+        if Self.arrayElement(bare) != nil {
+            return membersByPath["Array"] != nil ? "Array" : nil
+        }
+        if Self.dictionaryTypes(bare) != nil {
+            return membersByPath["Dictionary"] != nil ? "Dictionary" : nil
+        }
+        guard let name = Self.normalizedTypeName(bare), membersByPath[name] != nil else { return nil }
         return name
     }
 
@@ -1325,7 +1411,7 @@ private struct Linker {
             case "count":
                 return type.with("Int")
             default:
-                return nil
+                break
             }
         }
         if let (key, value) = Self.dictionaryTypes(bare) {
@@ -1337,7 +1423,7 @@ private struct Linker {
             case "count":
                 return type.with("Int")
             default:
-                return nil
+                break
             }
         }
         // A library type: what the profile knows of it.
@@ -1386,6 +1472,16 @@ private struct Linker {
         default:
             return d.kind.isNominalType ? typeRef(of: symbol) : nil
         }
+    }
+
+    /// The declared type of payload `position` of case `name` on `type`.
+    func payloadType(_ name: String, position: Int, of type: TypeRef) -> TypeRef? {
+        guard let path = memberPath(of: type) else { return nil }
+        let cases = inheritedMembers(of: path, named: name, file: type.file).filter { declaration(of: $0).kind == .enumCase }
+        guard cases.count == 1 else { return nil }
+        let d = declaration(of: cases[0])
+        guard position < d.parameters.count else { return nil }
+        return TypeRef(text: d.parameters[position].type, file: symbols[cases[0]].file, scope: d.scope)
     }
 
     func subscriptType(of type: TypeRef) -> TypeRef? {
@@ -1490,6 +1586,12 @@ private struct Linker {
                 ?? candidates.first(where: { visible.contains(symbols[$0].module) })
         }
         var rest = parts.dropFirst()
+        // `Value.Assoc` with `Value: Proto`: the associated type on the protocol.
+        if current == nil, !rest.isEmpty, isGenericParameter(first, file: f, scope: scope, context: context),
+           let constraint = genericConstraint(first, file: f, scope: scope, context: context),
+           let constraintName = Self.normalizedTypeName(constraint) {
+            current = resolveType(constraintName, file: f, scope: scope, context: context, depth: depth + 1)
+        }
         if current == nil, moduleNames.contains(first), let second = rest.first {
             current = (typesByPath[second] ?? []).first(where: { symbols[$0].module == first })
             rest = rest.dropFirst()

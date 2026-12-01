@@ -192,6 +192,56 @@ enum ConstructFlows {
     }
     """
 
+    static let protocols = """
+    struct Name: ExpressibleByStringLiteral {
+        init(_ raw: String) {}
+        init(stringLiteral value: String) {}
+    }
+    protocol Command {
+        static func parts() -> [Int]
+    }
+    extension Command {
+        static func parts() -> [Int] { [] }
+        static func spec() -> [Int] {
+            _ = Name("x")
+            return parts()
+        }
+    }
+    """
+
+    static let dsl = """
+    @resultBuilder enum Builder { static func buildBlock(_ c: Int...) -> [Int] { c } }
+    struct Name: Hashable { var raw: String }
+    struct Spec { var name: Name }
+    enum Param { case positional(Spec), flag(Spec, Bool) }
+    enum Component { case param(Param) }
+    protocol Payload { associatedtype Value }
+    extension Array where Element == String {
+        func trimmed() -> [String] { self }
+    }
+    struct Holder {
+        var values: [Name: String]
+        func values(for n: Name) -> String { "" }
+        func make(@Builder _ build: () -> [Int]) {}
+        func component(_ p: Param) -> Component { .param(p) }
+        func names(_ params: [Param], specs: [Spec], lines: [String]) {
+            for p in params {
+                switch p {
+                case .positional(let spec):
+                    _ = spec.name
+                case let .flag(spec, on):
+                    _ = spec.name
+                    _ = on
+                }
+            }
+            _ = specs.map(\\.name)
+            _ = lines.trimmed()
+            _ = values[Name(raw: "")]
+        }
+        func payload<P: Payload>(_ p: P.Type) -> P.Value? { nil }
+    }
+    """
+
     static let memberwise = """
     struct Plain { var name: String }
     struct Custom {
@@ -382,6 +432,29 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, closures, "base + [.a]", "a"), "references Kind.a inferred", "array concatenation")
             try Expect.equal(FixtureWorld.at(index, closures, "picked == .b", "b"), "references Kind.b inferred", "a local from a conditional")
             try Expect.equal(FixtureWorld.at(index, closures, "case (\"t\", .b)", "b"), "references Kind.b inferred", "case of a tuple switch")
+            return []
+        },
+
+        TestFlow("construct-protocol-semantics", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(protocols)
+            try Expect.equal(FixtureWorld.at(index, protocols, "return parts()", "parts"), "calls Command.parts() dispatch", "self call in a protocol extension is dynamic")
+            let inits = index.edges.filter { $0.name == "Name" && $0.relation == .calls }.compactMap { $0.target.map { index.symbols[$0].display } }
+            try Expect.equal(inits, ["Name"], "a literal-expressible type called with one argument: no init claimed")
+            return []
+        },
+
+        TestFlow("construct-dsl", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(dsl)
+            try Expect.equal(FixtureWorld.at(index, dsl, "var values: [Name: String]", "Name"), "references Name lexical", "dictionary key type")
+            try Expect.equal(FixtureWorld.at(index, dsl, "@Builder _ build", "Builder"), "annotates Builder lexical", "attribute on a parameter")
+            try Expect.equal(FixtureWorld.at(index, dsl, "{ .param(p) }", "param"), "calls Component.param(_:) inferred", "single-expression body")
+            try Expect.equal(FixtureWorld.at(index, dsl, "case .positional(let spec)", "positional"), "calls Param.positional(_:) inferred", "case with payload binding")
+            try Expect.equal(FixtureWorld.line(dsl, "_ = spec.name") > 0, true, "fixture")
+            let specNames = index.edges.filter { $0.name == "name" && $0.target.map { index.symbols[$0].display } == "Spec.name" }
+            try Expect.equal(specNames.count, 3, "payload bindings (both forms) and a key path reach Spec.name")
+            try Expect.equal(FixtureWorld.at(index, dsl, "lines.trimmed()", "trimmed"), "calls Array.trimmed() qualified", "Array extension on [String]")
+            try Expect.equal(FixtureWorld.at(index, dsl, "_ = values[Name", "values"), "references Holder.values lexical", "subscripted name: the property")
+            try Expect.equal(FixtureWorld.at(index, dsl, "-> P.Value?", "Value"), "references Payload.Value qualified", "associated type through a generic parameter")
             return []
         },
 

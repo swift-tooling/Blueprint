@@ -23,6 +23,10 @@ enum AuditFlows {
         let planted: Audit.Finding
     }
 
+    static var auditsOtherRoot: Bool {
+        !(ProcessInfo.processInfo.environment["BLUEPRINT_AUDIT_ROOT"] ?? "").isEmpty
+    }
+
     static let root: URL = {
         if let path = ProcessInfo.processInfo.environment["BLUEPRINT_AUDIT_ROOT"], !path.isEmpty {
             return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
@@ -94,7 +98,10 @@ enum AuditFlows {
                 diagnostics.append(.field("findings", out))
             }
             try Expect.true(precision >= gate, "precision \(percent(precision)) ≥ \(percent(gate))")
-            try Expect.true(spelledRecall(report) >= recallFloor, "recall \(percent(spelledRecall(report))) ≥ \(percent(recallFloor))")
+            // The floor guards Blueprint's own sources; other packages are measured.
+            if !auditsOtherRoot {
+                try Expect.true(spelledRecall(report) >= recallFloor, "recall \(percent(spelledRecall(report))) ≥ \(percent(recallFloor))")
+            }
             return diagnostics
         },
 
