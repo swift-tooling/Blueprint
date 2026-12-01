@@ -181,6 +181,16 @@ enum ConstructFlows {
     extension UInt8 { static let lessThan: UInt8 = 0x3C }
     struct Words {
         var required: Edge
+        func hunks(n: Int) -> [Edge] { [] }
+        func slices(edges: [Edge]) {
+            let hunks = hunks(n: 1)
+            for hunk in hunks {
+                _ = hunk.weight
+            }
+            for e in edges[0..<1] {
+                _ = e.kind
+            }
+        }
         func shadow(edges: [Edge]) {
             let edges = edges.filter { $0.weight > 0 }
             for edge in edges {
@@ -488,6 +498,8 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, closures, "extension Outer.Inner", "Inner"), "extends Outer.Inner lexical", "qualified extension")
             try Expect.equal(FixtureWorld.at(index, closures, "_ = required.weight", "weight"), "references Edge.weight inferred", "a contextual keyword as a local name")
             try Expect.equal(FixtureWorld.at(index, closures, "_ = edge.kind", "kind"), "references Edge.kind inferred", "a local shadowing a parameter in its own initializer")
+            try Expect.equal(FixtureWorld.at(index, closures, "_ = hunk.weight", "weight"), "references Edge.weight inferred", "a local named like the method it calls")
+            try Expect.equal(FixtureWorld.at(index, closures, "_ = e.kind", "kind"), "references Edge.kind inferred", "a range subscript is a slice")
             try Expect.equal(FixtureWorld.at(index, closures, "ch == .lessThan", "lessThan"), "references UInt8.lessThan inferred", "String.utf8 elements, known to the profile")
             try Expect.equal(FixtureWorld.at(index, closures, "i, e in e.weight", "weight"), "references Edge.weight inferred", "enumerated closure element")
             try Expect.equal(FixtureWorld.at(index, closures, "[(\"x\", .a)", "a"), "references Kind.a inferred", "tuple element of a typed array")

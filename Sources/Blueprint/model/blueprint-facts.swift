@@ -305,6 +305,8 @@ public extension Blueprint {
         case call([String])
         /// `[…]`
         case subscript_
+        /// `[a..<b]`, `[a...]`: a range subscript, a slice.
+        case slice
         /// One element of a sequence: what `for x in` binds.
         case element
         /// Payload `position` of enum case `name`: what `case .name(let x)` binds.

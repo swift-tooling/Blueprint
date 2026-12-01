@@ -336,6 +336,23 @@ private struct Walker {
         }
     }
 
+    /// `[a..<b]`, `[a...]`, `[..<b]`: a range operator directly inside.
+    func isRangeSubscript(open: Int, close: Int) -> Bool {
+        var depth = 0
+        var k = open + 1
+        while k < close {
+            if isPunct(k, .openParen) || isPunct(k, .openBracket) {
+                depth += 1
+            } else if isPunct(k, .closeParen) || isPunct(k, .closeBracket) {
+                depth -= 1
+            } else if depth == 0, tokens[k].kind == .op, text(k) == "..<" || text(k) == "..." {
+                return true
+            }
+            k += 1
+        }
+        return false
+    }
+
     func isBackslash(_ k: Int) -> Bool {
         k >= 0 && k < count && tokens[k].kind == .punctuation && bytes[Int(tokens[k].start)] == 0x5C
     }
@@ -1404,7 +1421,7 @@ private struct Walker {
                 if isPunct(k, .closeParen) {
                     reversed.append(.call(parseCallLabels(open).0))
                 } else {
-                    reversed.append(.subscript_)
+                    reversed.append(isRangeSubscript(open: open, close: k) ? .slice : .subscript_)
                 }
                 k = before
                 continue
@@ -1488,8 +1505,9 @@ private struct Walker {
                 continue
             }
             if isPunct(k, .openBracket) {
-                steps.append(.subscript_)
-                k = matchingClose(k) + 1
+                let close = matchingClose(k)
+                steps.append(isRangeSubscript(open: k, close: close) ? .slice : .subscript_)
+                k = close + 1
                 continue
             }
             // `xs.filter { … }`: a trailing closure is the call's last argument.

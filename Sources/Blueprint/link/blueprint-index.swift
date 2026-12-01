@@ -705,7 +705,8 @@ private struct Linker {
         scope: Int,
         context: Int?,
         labels: [String]?,
-        trailing: Bool
+        trailing: Bool,
+        before: (line: Int, column: Int)? = nil
     ) -> Resolution {
         let facts = files[f]
         if isGenericParameter(name, file: f, scope: scope, context: context) {
@@ -713,7 +714,7 @@ private struct Linker {
         }
         var current: Int? = scope
         while let s = current {
-            if let local = local(named: name, scope: s, file: f), !isShorthandOverOuter(local, named: name, file: f) {
+            if let local = local(named: name, scope: s, file: f, before: before), !isShorthandOverOuter(local, named: name, file: f) {
                 return .local
             }
             let sc = facts.scopes[s]
@@ -1327,7 +1328,7 @@ private struct Linker {
             }
         } else if case let .call(labels)? = steps[safe: i] {
             let (plain, trailing) = Blueprint.ChainStep.split(labels)
-            let resolution = resolveBare(head, file: f, scope: scope, context: context, labels: plain, trailing: trailing)
+            let resolution = resolveBare(head, file: f, scope: scope, context: context, labels: plain, trailing: trailing, before: before)
             if case let .resolved(callee, _) = resolution {
                 current = resultType(of: callee, called: true, depth: depth)
             } else if case let .candidates(ids) = resolution, let common = commonResult(of: ids, called: true, depth: depth) {
@@ -1357,6 +1358,10 @@ private struct Linker {
                 i += labels == nil ? 1 : 2
             case .subscript_:
                 current = subscriptType(of: type)
+                i += 1
+            case .slice:
+                // `xs[a..<b]`: a slice of the same elements.
+                current = Self.arrayElement(Self.unwrapped(type.text)).map { type.with("[\($0)]") }
                 i += 1
             case .element:
                 current = Self.elementType(of: type.text).map(type.with)
