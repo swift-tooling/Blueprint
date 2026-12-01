@@ -152,7 +152,9 @@ enum Audit {
                 // Not a spelling of the name: SourceKit counts `Self` and
                 // subscript brackets as references to the type or subscript.
                 let word = text.word(at: site)
-                if reason == "not seen", word != symbol.name {
+                // An initializer is spelled as its type's name: `Shelf(…)`.
+                let spelling = symbol.kind == .initializer ? String(symbol.ownerPath.split(separator: ".").last ?? "") : symbol.name
+                if word != spelling, word != symbol.name {
                     reason = "spelled \"\(word)\" (not the name)"
                 } else if reason == "not seen", let first = word.unicodeScalars.first,
                           !(first == "_" || first.properties.isAlphabetic) {

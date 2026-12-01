@@ -207,6 +207,18 @@ enum ConstructFlows {
             return parts()
         }
     }
+    struct Runner {
+        func value() -> Int { 0 }
+        func run(raw: String, root: any Command.Type) {
+            let value = value()
+            _ = value
+            _ = Name(raw)
+            _ = root.parts()
+        }
+        func pick<V>(_ v: V) -> [Int] where V: Command {
+            V.parts()
+        }
+    }
     """
 
     static let dsl = """
@@ -439,7 +451,10 @@ enum ConstructFlows {
             let index = FixtureWorld.single(protocols)
             try Expect.equal(FixtureWorld.at(index, protocols, "return parts()", "parts"), "calls Command.parts() dispatch", "self call in a protocol extension is dynamic")
             let inits = index.edges.filter { $0.name == "Name" && $0.relation == .calls }.compactMap { $0.target.map { index.symbols[$0].display } }
-            try Expect.equal(inits, ["Name"], "a literal-expressible type called with one argument: no init claimed")
+            try Expect.equal(inits, ["Name", "Name", "Name.init(_:)"], "a literal argument coerces (no init); a variable calls init(_:)")
+            try Expect.equal(FixtureWorld.at(index, protocols, "let value = value()", "value"), "calls Runner.value() lexical", "a binding is not visible in its own initializer")
+            try Expect.equal(FixtureWorld.at(index, protocols, "root.parts()", "parts"), "calls Command.parts() dispatch", "a metatype receiver")
+            try Expect.equal(FixtureWorld.at(index, protocols, "V.parts()", "parts"), "calls Command.parts() dispatch", "a where-clause constraint")
             return []
         },
 

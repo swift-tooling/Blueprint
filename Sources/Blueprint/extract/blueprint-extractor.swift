@@ -495,6 +495,29 @@ private struct Walker {
         }
     }
 
+    /// A binding is visible from the end of its initializer: the first
+    /// `,`, `{`, `else` or line end at depth 0 after `from`.
+    mutating func markVisibleAfterInitializer(_ declaration: Int, from start: Int) {
+        var depth = 0
+        var k = start
+        while k < count {
+            if isPunct(k, .openParen) || isPunct(k, .openBracket) {
+                depth += 1
+            } else if isPunct(k, .closeParen) || isPunct(k, .closeBracket) {
+                if depth == 0 {
+                    break
+                }
+                depth -= 1
+            } else if depth == 0, isNewline(k) || isPunct(k, .comma) || isPunct(k, .openBrace) || isPunct(k, .semicolon)
+                || (isIdent(k) && text(k) == "else") {
+                break
+            }
+            k += 1
+        }
+        let end = min(k, count - 1)
+        facts.declarations[declaration].visibleFrom = Blueprint.LabelSite(name: "", line: Int(tokens[end].line), column: Int(tokens[end].column))
+    }
+
     /// The latest local named `name` visible from the current scope.
     func visibleLocal(named name: String) -> Int? {
         var chain: Set<Int> = []
@@ -546,6 +569,10 @@ private struct Walker {
             }
             addLocal(name, at: n, typeText: typeText ?? shadowed.flatMap { facts.declarations[$0].typeText })
             let declared = facts.declarations.count - 1
+            if isOp(n + 1, "=") || (typeText != nil && isOp(findTypeEnd(from: n + 2, stops: [.brace, .newline, .equals, .comma]), "=")) {
+                // `let value = try value(…)`: the name is not yet bound in its own initializer.
+                markVisibleAfterInitializer(declared, from: n + 1)
+            }
             if typeText == nil, isOp(n + 1, "="), let steps = chain(startingAt: n + 2, braceEnds: true) {
                 facts.declarations[declared].initializer = steps
             } else if typeText == nil, inParens, let (open, position) = enclosingOpener(before: n),
@@ -772,10 +799,12 @@ private struct Walker {
         var labels: [String]?
         var labelSites: [Blueprint.LabelSite] = []
         var trailing = false
+        var literalArgument = false
         if isPunct(k + 1, .openParen) {
             let (callLabels, sites, close) = parseCallLabels(k + 1)
             labels = callLabels
             labelSites = sites
+            literalArgument = isSingleLiteralArgument(k + 1)
             if isPunct(close + 1, .openBrace), pendingBody == nil {
                 trailing = true
             }
@@ -803,6 +832,9 @@ private struct Walker {
         }
         if shape == .implicitMember {
             facts.occurrences[index].expectation = expectation(forImplicitAt: k)
+        }
+        if literalArgument {
+            facts.occurrences[index].literalArgument = true
         }
         occurrenceAtToken[k] = index
         return index
@@ -1395,6 +1427,22 @@ private struct Walker {
         return .expression
     }
 
+    /// `(…)` at `open` holds exactly one unlabeled literal: `("x")`, `(3)`.
+    func isSingleLiteralArgument(_ open: Int) -> Bool {
+        var k = open + 1
+        while isNewline(k) {
+            k += 1
+        }
+        guard k < count, tokens[k].kind == .string || tokens[k].kind == .number
+            || (isIdent(k) && ["true", "false", "nil"].contains(text(k)))
+        else { return false }
+        k += 1
+        while isNewline(k) {
+            k += 1
+        }
+        return isPunct(k, .closeParen)
+    }
+
     func parseCallLabels(_ open: Int) -> ([String], [Blueprint.LabelSite], Int) {
         var labels: [String] = []
         var sites: [Blueprint.LabelSite] = []
@@ -1866,6 +1914,7 @@ private struct Walker {
                 if w == "where" {
                     let end = findTypeEnd(from: n + 1, stops: [.brace, .newline])
                     recordTypes(from: n + 1, to: end)
+                    applyWhereConstraints(from: n + 1, to: end, declaration: decl)
                     n = end
                     continue
                 }
@@ -2067,6 +2116,9 @@ private struct Walker {
                 n = end
             }
             if isOp(n, "=") {
+                for d in declarations where facts.declarations[d].isLocal {
+                    markVisibleAfterInitializer(d, from: n + 1)
+                }
                 var v = n + 1
                 while isIdent(v), text(v) == "try" || text(v) == "await" {
                     v += 1
@@ -2221,6 +2273,19 @@ private struct Walker {
             k += 1
         }
         return k
+    }
+
+    /// `where T: Proto, U: Other`: the first constraint of each generic
+    /// parameter that has none written in its angle brackets.
+    mutating func applyWhereConstraints(from start: Int, to end: Int, declaration decl: Int) {
+        var k = start
+        while k + 2 < end {
+            if isIdent(k), isPunct(k + 1, .colon), isIdent(k + 2), k == start || isPunct(k - 1, .comma),
+               let index = facts.declarations[decl].genericParameters.firstIndex(where: { $0.name == text(k) && $0.constraint == nil }) {
+                facts.declarations[decl].genericParameters[index].constraint = text(k + 2)
+            }
+            k += 1
+        }
     }
 
     mutating func recordTypes(from start: Int, to end: Int) {

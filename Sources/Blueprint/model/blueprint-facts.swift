@@ -162,6 +162,9 @@ public extension Blueprint {
         public var body: Int?
         public var line: Int
         public var column: Int
+        /// For a local bound with `=`: where it becomes visible (the end of
+        /// its initializer); `line`/`column` only.
+        public var visibleFrom: LabelSite?
         /// Declared directly in a protocol body.
         public var isRequirement: Bool
         /// Declared inside a function, closure or control body: kept for shadowing, not a symbol.
@@ -325,6 +328,8 @@ public extension Blueprint {
         public var labelSites: [LabelSite]?
         /// For an implicit member: where its type comes from.
         public var expectation: Expectation?
+        /// Called with exactly one literal argument: `Name("x")`.
+        public var literalArgument: Bool?
         public var scope: Int
         /// The symbol-level declaration the occurrence belongs to.
         public var context: Int?

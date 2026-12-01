@@ -342,7 +342,7 @@ private struct Linker {
         guard fitting.count == 1 else { return }
         // `Name("x")` on a literal-expressible type is literal coercion
         // (`init(stringLiteral:)`), which the argument's kind decides.
-        if labels == ["_"], literalExpressible.contains(type) {
+        if labels == ["_"], occurrence.literalArgument == true, literalExpressible.contains(type) {
             return
         }
         let initializer = fitting[0]
@@ -1069,7 +1069,8 @@ private struct Linker {
         guard let declared = locals[f][scope]?[name] else { return nil }
         return declared.last { index in
             let d = files[f].declarations[index]
-            return (d.line, d.column) <= currentSite
+            let visible = d.visibleFrom.map { ($0.line, $0.column) } ?? (d.line, d.column)
+            return visible <= currentSite
         }
     }
 
@@ -1618,6 +1619,13 @@ private struct Linker {
         }
         while let last = s.last, last == "?" || last == "!" {
             s = s.dropLast()
+        }
+        // `P.Type`, `(any P).Type`: members are looked up on P.
+        for suffix in [".Type", ".Protocol", ".self"] where s.hasSuffix(suffix) {
+            s = s.dropLast(suffix.count)
+            while let last = s.last, last == "?" || last == "!" {
+                s = s.dropLast()
+            }
         }
         if s.first == "(", s.last == ")" {
             let inner = s.dropFirst().dropLast()
