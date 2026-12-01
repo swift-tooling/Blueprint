@@ -55,17 +55,21 @@ public enum BlueprintViews {
         public let edges: [EdgeView]
         public let uncertain: Int
         public let truncated: Bool
+        /// The package the symbols belong to, so a host can reopen it
+        /// interactively (see `anchor(of:)`).
+        public let root: String?
 
-        public init(focus: String, incoming: Bool, nodes: [NodeView], edges: [EdgeView], uncertain: Int, truncated: Bool) {
+        public init(focus: String, incoming: Bool, nodes: [NodeView], edges: [EdgeView], uncertain: Int, truncated: Bool, root: String? = nil) {
             self.focus = focus
             self.incoming = incoming
             self.nodes = nodes
             self.edges = edges
             self.uncertain = uncertain
             self.truncated = truncated
+            self.root = root
         }
 
-        public init(_ hood: Blueprint.Neighbourhood) {
+        public init(_ hood: Blueprint.Neighbourhood, root: String? = nil) {
             self.init(
                 focus: hood.focus,
                 incoming: hood.direction == .incoming,
@@ -84,9 +88,27 @@ public enum BlueprintViews {
                     )
                 },
                 uncertain: hood.uncertain,
-                truncated: hood.truncated
+                truncated: hood.truncated,
+                root: root
             )
         }
+    }
+
+    /// Where a neighbourhood document came from: its focus symbol and package
+    /// root, for a host that can open it interactively.
+    public struct Anchor: Sendable, Hashable {
+        public let focus: String
+        public let root: String
+        public let incoming: Bool
+    }
+
+    public static func anchor(of document: ReportDocument) -> Anchor? {
+        guard let row = document.datasets.first(where: { $0.id == "anchor" })?.rows.first,
+              let focus = row.sources.first(where: { $0.namespace == "blueprint.focus" })?.identifier,
+              let root = row.sources.first(where: { $0.namespace == "blueprint.root" })?.identifier
+        else { return nil }
+        let direction = row.sources.first { $0.namespace == "blueprint.direction" }?.identifier
+        return Anchor(focus: focus, root: root, incoming: direction != "outgoing")
     }
 
     public struct OutlineRowView: Sendable, Codable, Hashable {
@@ -216,9 +238,31 @@ public enum BlueprintViews {
             }
         )
 
+        // Not drawn: which symbol and package this is, for interactive hosts.
+        var datasets = [edges]
+        if let root = view.root {
+            datasets.append(
+                try ReportDataset(
+                    id: "anchor",
+                    columns: [StructuredField("focus", kind: .text)],
+                    rows: [
+                        ReportDataset.Row(
+                            values: [.text(view.focus)],
+                            sources: [
+                                ReportSource(namespace: "blueprint.focus", identifier: view.focus),
+                                ReportSource(namespace: "blueprint.root", identifier: root),
+                                ReportSource(namespace: "blueprint.direction", identifier: view.incoming ? "incoming" : "outgoing"),
+                            ]
+                        ),
+                    ],
+                    coverage: .complete
+                )
+            )
+        }
+
         return try ReportDocument(
             title: title,
-            datasets: [edges],
+            datasets: datasets,
             blocks: [
                 .facts(.init(facts: facts)),
                 .graph(graph),

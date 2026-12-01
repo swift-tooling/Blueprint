@@ -47,6 +47,12 @@ enum ProjectionFlows {
             }
             try Expect.equal(graph.nodes.count, 6, "graph block carries the neighbourhood")
             try Expect.equal(document.datasets.first { $0.id == table.dataset }?.rows.count, graph.edges.count, "one table row per drawn edge")
+            try Expect.true(BlueprintViews.anchor(of: document) == nil, "no root given: no anchor")
+            let anchored = try BlueprintViews.neighbourhood(
+                BlueprintViews.NeighbourhoodView(index.neighbourhood(.init(symbol: implementation)), root: "/pkg")
+            )
+            try Expect.equal(BlueprintViews.anchor(of: anchored)?.focus, index.symbols[implementation].key, "the anchor names the focus")
+            try Expect.equal(BlueprintViews.anchor(of: anchored)?.root, "/pkg", "and the package")
             return []
         },
 
