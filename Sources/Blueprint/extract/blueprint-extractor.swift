@@ -536,6 +536,41 @@ private struct Walker {
         }
     }
 
+    /// `x as? T`, `x as! T`, `x as T` ending an initializer that starts at
+    /// `start`: the written `T`.
+    func castType(in start: Int) -> String? {
+        var depth = 0
+        var k = start
+        var cast: Int?
+        while k < count {
+            if depth == 0, isPunct(k, .openBrace) {
+                break
+            }
+            if isPunct(k, .openParen) || isPunct(k, .openBracket) || isPunct(k, .openBrace) {
+                depth += 1
+            } else if isPunct(k, .closeParen) || isPunct(k, .closeBracket) || isPunct(k, .closeBrace) {
+                if depth == 0 {
+                    break
+                }
+                depth -= 1
+            } else if depth == 0 {
+                if isNewline(k) || isPunct(k, .comma) || isPunct(k, .semicolon) || (isIdent(k) && text(k) == "else") {
+                    break
+                }
+                if isIdent(k), text(k) == "as" {
+                    cast = k
+                }
+            }
+            k += 1
+        }
+        guard var t = cast.map({ $0 + 1 }) else { return nil }
+        if isPostfixUnwrap(t) || isOp(t, "?") || isOp(t, "!") {
+            t += 1
+        }
+        let text = joinTokens(from: t, to: k).trimmingSpaces()
+        return text.isEmpty || text.contains("{") ? nil : text
+    }
+
     /// A binding is visible from the end of its initializer: the first
     /// `,`, `{`, `else` or line end at depth 0 after `from`.
     mutating func markVisibleAfterInitializer(_ declaration: Int, from start: Int) {
@@ -614,7 +649,10 @@ private struct Walker {
                 // `let value = try value(…)`: the name is not yet bound in its own initializer.
                 markVisibleAfterInitializer(declared, from: n + 1)
             }
-            if typeText == nil, isOp(n + 1, "="), let steps = chain(startingAt: n + 2, braceEnds: true) {
+            if typeText == nil, isOp(n + 1, "="), let cast = castType(in: n + 2) {
+                // `if let f = x as? T`: f is a T.
+                facts.declarations[declared].typeText = cast
+            } else if typeText == nil, isOp(n + 1, "="), let steps = chain(startingAt: n + 2, braceEnds: true) {
                 facts.declarations[declared].initializer = steps
             } else if typeText == nil, inParens, let (open, position) = enclosingOpener(before: n),
                       let steps = payloadInitializer(parenAt: open, position: position) {
@@ -2173,6 +2211,9 @@ private struct Walker {
                     }
                 }
                 if declarations.count == 1, facts.declarations[declarations[0]].typeText == nil,
+                   let cast = castType(in: n + 1) {
+                    facts.declarations[declarations[0]].typeText = cast
+                } else if declarations.count == 1, facts.declarations[declarations[0]].typeText == nil,
                    let steps = chain(startingAt: n + 1, braceEnds: false) ?? ternaryBranch(after: n + 1) {
                     facts.declarations[declarations[0]].initializer = steps
                 }

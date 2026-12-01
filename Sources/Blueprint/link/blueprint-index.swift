@@ -831,6 +831,12 @@ private struct Linker {
         labels: [String]?,
         trailing: Bool
     ) -> Resolution {
+        // `A & B`: the part that declares the member.
+        for part in compositionParts(of: type) where part.text != type.text {
+            if let path = memberPath(of: part), !inheritedMembers(of: path, named: name, file: f).isEmpty {
+                return member(name, on: part, base: base, file: f, labels: labels, trailing: trailing)
+            }
+        }
         if let owner = resolve(type) {
             return lookup(name, inPath: fullPath(owner), typeSymbol: owner, file: f, labels: labels, trailing: trailing, base: base)
         }
@@ -1304,10 +1310,17 @@ private struct Linker {
                 i += 1
             }
         } else if case let .call(labels)? = steps[safe: i] {
-            guard case let .resolved(callee, _) = resolveBare(
+            if case let .resolved(callee, _) = resolveBare(
                 head, file: f, scope: scope, context: context, labels: labels, trailing: false
-            ) else { return nil }
-            current = resultType(of: callee, called: true, depth: depth)
+            ) {
+                current = resultType(of: callee, called: true, depth: depth)
+            } else if let value = valueType(of: head, file: f, scope: scope, context: context, depth: depth + 1),
+                      let result = Self.functionResult(value.type.text) {
+                // `build()` with `build: () throws -> [X]`.
+                current = value.type.with(result)
+            } else {
+                return nil
+            }
             i += 1
         } else {
             current = valueType(of: head, file: f, scope: scope, context: context, depth: depth + 1)?.type
@@ -1379,6 +1392,20 @@ private struct Linker {
         }
         guard let name = Self.normalizedTypeName(bare), membersByPath[name] != nil else { return nil }
         return name
+    }
+
+    /// `A & B` (written, or a generic parameter constrained so) → its parts.
+    func compositionParts(of type: TypeRef) -> [TypeRef] {
+        var text = Self.unwrapped(type.text)
+        if let name = Self.normalizedTypeName(text), isGenericParameter(name, file: type.file, scope: type.scope, context: nil),
+           let constraint = genericConstraint(name, file: type.file, scope: type.scope, context: nil) {
+            text = constraint
+        }
+        for prefix in ["some ", "any "] where text.hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count))
+        }
+        guard text.contains("&") else { return [] }
+        return text.split(separator: "&").map { type.with(String($0).trimmingSpaces()) }
     }
 
     /// The type symbol a reference names, resolved where it was written.
@@ -1519,6 +1546,28 @@ private struct Linker {
             s = s.dropLast()
         }
         return String(s).trimmingSpaces()
+    }
+
+    /// `@escaping (A) async throws -> R` → `R`.
+    static func functionResult(_ text: String) -> String? {
+        var depth = 0
+        var arrow: String.Index?
+        var index = text.startIndex
+        while index < text.endIndex {
+            let c = text[index]
+            if c == "(" || c == "[" || c == "<" {
+                depth += 1
+            } else if c == ")" || c == "]" || (c == ">" && index > text.startIndex && text[text.index(before: index)] != "-") {
+                depth -= 1
+            } else if c == "-", depth == 0, text[index...].hasPrefix("->") {
+                arrow = index
+                break
+            }
+            index = text.index(after: index)
+        }
+        guard let arrow else { return nil }
+        let result = String(text[text.index(arrow, offsetBy: 2)...]).trimmingSpaces()
+        return result.isEmpty ? nil : result
     }
 
     /// `[E]` → `E`; nil for dictionaries and anything else.

@@ -236,6 +236,21 @@ enum ConstructFlows {
             }
         }
     }
+    protocol Grouped { func group() }
+    protocol Resolving { func resolve() }
+    struct Mixer {
+        func mix<V: Grouped & Resolving>(_ v: V, raw: Any, build: () throws -> [Box]) throws {
+            v.resolve()
+            guard let r = raw as? any Resolving else { return }
+            r.resolve()
+            if let q = raw as? Resolving {
+                q.resolve()
+            }
+            for b in try build() {
+                _ = b.handler
+            }
+        }
+    }
     """
 
     static let dsl = """
@@ -475,6 +490,10 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, protocols, "init(payload: Payload)", "Payload"), "references Providing.Payload lexical", "an inherited associated type")
             try Expect.equal(FixtureWorld.at(index, protocols, ".init { raw in 0 }", "init"), "calls Parser.init(_:) inferred", ".init in a getter")
             try Expect.equal(FixtureWorld.at(index, protocols, "let handler {", "handler"), "references Box.handler lexical", "a condition list continued on a new line")
+            try Expect.equal(FixtureWorld.at(index, protocols, "v.resolve()", "resolve"), "calls Resolving.resolve() dispatch", "a protocol composition constraint")
+            try Expect.equal(FixtureWorld.at(index, protocols, "r.resolve()", "resolve"), "calls Resolving.resolve() dispatch", "a cast binding")
+            try Expect.equal(FixtureWorld.at(index, protocols, "q.resolve()", "resolve"), "calls Resolving.resolve() dispatch", "a cast binding before a body")
+            try Expect.equal(FixtureWorld.at(index, protocols, "_ = b.handler", "handler"), "references Box.handler inferred", "calling a function-typed parameter")
             return []
         },
 
