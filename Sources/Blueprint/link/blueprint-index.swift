@@ -317,6 +317,11 @@ private struct Linker {
                 record(resolution, for: occurrence, file: f)
                 if let sites = occurrence.labelSites, case let .resolved(target, _) = resolution {
                     recordMemberwiseLabels(sites, type: target, occurrence: occurrence, file: f)
+                } else if let sites = occurrence.labelSites, occurrence.shape == .implicitMember, occurrence.name == "init",
+                          let expectation = occurrence.expectation,
+                          let type = expectedType(expectation, for: occurrence, file: f), let owner = resolve(type) {
+                    // `.init(kind: …)` of a struct without a fitting declared init: memberwise.
+                    recordMemberwiseLabels(sites, type: owner, occurrence: occurrence, file: f)
                 }
                 if let labels = occurrence.callLabels, case let .resolved(target, _) = resolution {
                     recordInitializerCall(type: target, labels: labels, occurrence: occurrence, file: f)
@@ -1117,6 +1122,12 @@ private struct Linker {
             if let target = occurrenceTargets[callee] {
                 return parameterType(of: target, position: position, label: label, callLabels: call.callLabels ?? [])
             }
+            // `.init(kind: .x)` of a struct's memberwise initializer: the property's type.
+            if call.shape == .implicitMember, call.name == "init", let label,
+               let outer = call.expectation, let type = expectedType(outer, for: call, file: f), let owner = resolve(type),
+               symbols[owner].kind == .structure {
+                return parameterType(of: owner, position: position, label: label, callLabels: call.callLabels ?? [])
+            }
             // A local function: its parameters, though it is not a symbol.
             if call.receiver == nil, let local = localFunction(named: call.name, file: f, scope: call.scope) {
                 return alignedParameter(in: files[f].declarations[local], file: f, position: position, label: label,
@@ -1689,8 +1700,20 @@ private struct Linker {
         if s.first == "[" {
             return nil
         }
-        if let angle = s.firstIndex(of: "<") {
-            s = s[..<angle]
+        // `Outer<T>.Inner<U>` → `Outer.Inner`.
+        if s.contains("<") {
+            var plain = ""
+            var depth = 0
+            for c in s {
+                if c == "<" {
+                    depth += 1
+                } else if c == ">" {
+                    depth -= 1
+                } else if depth == 0 {
+                    plain.append(c)
+                }
+            }
+            s = Substring(plain)
         }
         let name = String(s).trimmingSpaces()
         guard let first = name.unicodeScalars.first, first.properties.isAlphabetic || first == "_" else {

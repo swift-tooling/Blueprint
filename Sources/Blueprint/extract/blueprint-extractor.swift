@@ -870,7 +870,14 @@ private struct Walker {
                     shape = .implicitMember
                 }
                 if receiver == .expression, let steps = chain(endingAt: r) {
-                    receiver = .chain(steps)
+                    // `Outer<Int>.Inner`: a written type path, once generics are skipped.
+                    let names = steps.compactMap { step -> String? in
+                        switch step {
+                        case let .name(n), let .member(n): return n.first?.isUppercase == true ? n : nil
+                        default: return nil
+                        }
+                    }
+                    receiver = names.count == steps.count ? .name(names.joined(separator: ".")) : .chain(steps)
                 }
             }
         }
@@ -1119,7 +1126,14 @@ private struct Walker {
                 if isOp(j, "?") {
                     sawQuestion = true
                 } else if isNewline(j) {
-                    return nil
+                    // `cond\n ? .a\n : .b`: a line starting with `?` or `:` continues.
+                    var n = j + 1
+                    while n < count, isNewline(n) {
+                        n += 1
+                    }
+                    if !(isOp(n, "?") || isPunct(n, .colon)) {
+                        return nil
+                    }
                 } else if sawQuestion, isIdent(j), text(j) == "return" {
                     return .returned
                 } else if sawQuestion, tokens[j].kind == .op, text(j) == "=" {
@@ -1289,6 +1303,32 @@ private struct Walker {
             && tokens[k - 1].end == tokens[k].start
     }
 
+    /// The `<` matching the `>` (or `>>`) ending at token `close`, scanning back.
+    func matchingAngle(closingAt close: Int) -> Int? {
+        var depth = 0
+        var k = close
+        let limit = max(0, close - 60)
+        while k >= limit {
+            if tokens[k].kind == .op {
+                let t = text(k)
+                if t.allSatisfy({ $0 == ">" }) {
+                    depth += t.count
+                } else if t == "<" {
+                    depth -= 1
+                    if depth == 0 {
+                        return k
+                    }
+                } else {
+                    return nil
+                }
+            } else if isNewline(k) || isPunct(k, .openBrace) || isPunct(k, .closeBrace) || isPunct(k, .semicolon) {
+                return nil
+            }
+            k -= 1
+        }
+        return nil
+    }
+
     /// Index of the opener matching the closer at `close`, or nil.
     func matchingOpen(_ close: Int) -> Int? {
         var depth = 0
@@ -1367,6 +1407,11 @@ private struct Walker {
                     reversed.append(.subscript_)
                 }
                 k = before
+                continue
+            }
+            // `Outer<T>.Inner(…)`: generic arguments after a type name.
+            if tokens[k].kind == .op, text(k).hasSuffix(">"), let open = matchingAngle(closingAt: k), open > 0, isIdent(open - 1) {
+                k = open - 1
                 continue
             }
             guard isIdent(k) else { return nil }
@@ -2135,7 +2180,7 @@ private struct Walker {
         if hasDefault {
             var d = typeEnd + 1
             while d < end {
-                if isIdent(d), !isHardKeyword(text(d)), !isArgumentLabelInRange(d) {
+                if isIdent(d), !isHardKeyword(text(d)) || isPunct(d - 1, .dot), !isArgumentLabelInRange(d) {
                     recordOccurrence(at: d, hint: .bare)
                 }
                 d += 1

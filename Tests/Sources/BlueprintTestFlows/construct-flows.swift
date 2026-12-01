@@ -236,6 +236,19 @@ enum ConstructFlows {
             }
         }
     }
+    struct Row { enum Kind { case head, body }; var kind: Kind; var text: String }
+    struct Outer<T> { struct Inner { static func make() {} } }
+    struct Table {
+        var rows: [Row] = []
+        mutating func add(flag: Bool, options: Row = .init(kind: .head, text: "")) {
+            rows.append(.init(kind: .body, text: "x"))
+            Outer<Int>.Inner.make()
+            let k: Row.Kind = flag
+                ? .head
+                : .body
+            _ = k
+        }
+    }
     protocol Grouped { func group() }
     protocol Resolving { func resolve() }
     struct Mixer {
@@ -494,6 +507,11 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, protocols, "r.resolve()", "resolve"), "calls Resolving.resolve() dispatch", "a cast binding")
             try Expect.equal(FixtureWorld.at(index, protocols, "q.resolve()", "resolve"), "calls Resolving.resolve() dispatch", "a cast binding before a body")
             try Expect.equal(FixtureWorld.at(index, protocols, "_ = b.handler", "handler"), "references Box.handler inferred", "calling a function-typed parameter")
+            try Expect.equal(FixtureWorld.at(index, protocols, "rows.append(.init(kind: .body", "text"), "references Row.text qualified", "memberwise labels of an implicit .init")
+            try Expect.equal(FixtureWorld.at(index, protocols, "options: Row = .init(", "kind"), "references Row.kind qualified", "a parameter default")
+            try Expect.equal(FixtureWorld.at(index, protocols, "Outer<Int>.Inner.make()", "make"), "calls Outer.Inner.make() qualified", "generic arguments in a qualified name")
+            try Expect.equal(FixtureWorld.at(index, protocols, "            : .body", "body"), "references Row.Kind.body inferred", "a ternary over lines")
+            try Expect.equal(FixtureWorld.at(index, protocols, "rows.append(.init(kind: .body", "body"), "references Row.Kind.body inferred", "an argument of a memberwise .init")
             return []
         },
 
