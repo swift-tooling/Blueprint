@@ -4,6 +4,7 @@ import Blueprint
 import BlueprintViews
 import Foundation
 import Readers
+import Surface
 import Terminal
 import TerminalReporting
 
@@ -34,12 +35,27 @@ enum ExploreCommand: RunnableArgumentCommand {
         defer { session.restore() }
         let reader = TerminalKeyReader()
 
+        var drawn: (rows: Int, columns: Int)?
         while true {
             let size = Terminal.size(for: .standardError)
-            Terminal.write(screen.frame(exploration, rows: size.rows, columns: size.columns), to: .standardError)
+            // A resize clears first, so no stale cells survive the new layout.
+            let resized = drawn.map { $0 != (size.rows, size.columns) } ?? true
+            Terminal.write((resized ? "\u{1B}[2J" : "") + screen.frame(exploration, rows: size.rows, columns: size.columns), to: .standardError)
             Terminal.flush(.standardError)
+            drawn = (size.rows, size.columns)
 
-            switch reader.readKey() {
+            // Wait for a key, looking at the size meanwhile.
+            var pressed: SurfaceInput.Key?
+            while pressed == nil {
+                pressed = reader.readKey(timeoutMilliseconds: 150)
+                let now = Terminal.size(for: .standardError)
+                if pressed == nil, now.rows != size.rows || now.columns != size.columns {
+                    break
+                }
+            }
+            guard let key = pressed else { continue }
+
+            switch key {
             case .up, .char("k"):
                 exploration.move(-1, in: world.index)
             case .down, .char("j"):
@@ -193,7 +209,19 @@ struct ExploreScreen {
     private mutating func map(of symbol: Int, direction: Blueprint.Direction, columns: Int, rows: Int) -> [String] {
         let hood = index.neighbourhood(.init(symbol: symbol, direction: direction, depth: 1, limit: 9))
         var lines = ["map: \(index.symbols[symbol].name) and its direct \(direction == .incoming ? "users" : "uses")".ansi(.dim)]
-        if let document = try? BlueprintViews.map(BlueprintViews.NeighbourhoodView(hood)) {
+        // Short labels: the tree beside the map carries the full path.
+        let full = BlueprintViews.NeighbourhoodView(hood)
+        let short = BlueprintViews.NeighbourhoodView(
+            focus: full.focus,
+            incoming: full.incoming,
+            nodes: full.nodes.map {
+                .init(key: $0.key, display: Self.shortName($0.display), kind: $0.kind, path: $0.path, line: $0.line)
+            },
+            edges: full.edges,
+            uncertain: full.uncertain,
+            truncated: full.truncated
+        )
+        if let document = try? BlueprintViews.map(short) {
             lines += TerminalReporting.Renderer().rows(document, columns: columns, includeTitle: false)
                 .filter { !stripANSI($0).contains(" → ") } // the diagram, not the edge list under it
         }
@@ -202,6 +230,14 @@ struct ExploreScreen {
         }
         let fitted = lines.prefix(rows).map { Self.cutVisible($0, columns) }
         return fitted + Array(repeating: "", count: max(0, rows - fitted.count))
+    }
+
+    /// `Outer.Inner.method(_:)` → `Inner.method(_:)`: the owner and the name.
+    static func shortName(_ display: String) -> String {
+        let head = display.prefix { $0 != "(" }
+        let tail = display.dropFirst(head.count)
+        let parts = head.split(separator: ".")
+        return parts.suffix(2).joined(separator: ".") + tail
     }
 
     /// Pad a styled string to `width` visible columns.

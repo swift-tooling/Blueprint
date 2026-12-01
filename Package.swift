@@ -21,6 +21,7 @@ let package = Package(
         .package(url: "https://github.com/swift-lco/Reporting.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Terminal.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/ANSI.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Surface.git", branch: "master"),
     ],
     targets: [
         .target(
@@ -63,6 +64,7 @@ let package = Package(
                 .product(name: "Terminal", package: "Terminal"),
                 .product(name: "Readers", package: "Readers"),
                 .product(name: "ANSI", package: "ANSI"),
+                .product(name: "Surface", package: "Surface"),
             ],
             path: "Sources/BlueprintCLI"
         ),
