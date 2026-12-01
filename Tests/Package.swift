@@ -7,9 +7,16 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .executable(name: "t_blueprint", targets: ["BlueprintTestFlows"]),
+        // Compares edges with SourceKit-LSP; slow (indexes the package). Only this
+        // product depends on SwiftSemantics, so t_blueprint and the root package
+        // never build swift-syntax.
+        .executable(name: "t_blueprint_audit", targets: ["BlueprintAudit"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swift-tooling/TestFlows.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Readers.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Position.git", branch: "master"),
+        .package(url: "https://github.com/swift-tooling/SwiftSemantics.git", branch: "master"),
         .package(path: ".."),
     ],
     targets: [
@@ -18,6 +25,16 @@ let package = Package(
             dependencies: [
                 .product(name: "Blueprint", package: "Blueprint"),
                 .product(name: "BlueprintText", package: "Blueprint"),
+                .product(name: "TestFlows", package: "TestFlows"),
+            ]
+        ),
+        .executableTarget(
+            name: "BlueprintAudit",
+            dependencies: [
+                .product(name: "Blueprint", package: "Blueprint"),
+                .product(name: "Position", package: "Position"),
+                .product(name: "Readers", package: "Readers"),
+                .product(name: "SwiftSemantics", package: "SwiftSemantics"),
                 .product(name: "TestFlows", package: "TestFlows"),
             ]
         ),

@@ -1,5 +1,5 @@
 {
-  "originHash" : "8307a6730be2d9d00615f8699ba735d9b21c8bec12cd0abb3578bf741aee9773",
+  "originHash" : "4c95fa6197628e65351fc48e998dbec5531c77377b2671bfed827b971721e926",
   "pins" : [
     {
       "identity" : "ansi",
@@ -74,12 +74,30 @@
       }
     },
     {
+      "identity" : "executable",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-tooling/Executable.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "ca3a8fcb0283902c5421e5ae23d5b31c4181be48"
+      }
+    },
+    {
       "identity" : "filetypes",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swift-lco/FileTypes.git",
       "state" : {
         "branch" : "master",
         "revision" : "315d095312091e4c089e60b24fa02df73d337531"
+      }
+    },
+    {
+      "identity" : "frame",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/lco-langs/Frame.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "8c3756066075be94da9698d8fceb9d3427600b14"
       }
     },
     {
@@ -101,6 +119,24 @@
       }
     },
     {
+      "identity" : "indentation",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Indentation.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "85c8899eca62a4865a131c27ac950f117c138c67"
+      }
+    },
+    {
+      "identity" : "interfaces",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Interfaces.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "313a474b9bf025e64ac50a5429a5f1889bab8738"
+      }
+    },
+    {
       "identity" : "io",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swift-lco/IO.git",
@@ -116,6 +152,15 @@
       "state" : {
         "branch" : "master",
         "revision" : "142a5a82cf7590a56046e35dc08b2bba7e57b14b"
+      }
+    },
+    {
+      "identity" : "macros",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Macros.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "726ba8cc715b69e210696ce2b151e7425ab77de9"
       }
     },
     {
@@ -146,6 +191,15 @@
       }
     },
     {
+      "identity" : "parsers",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-langs/Parsers.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "3725ca2fbc10e61852285652577cf7bee77946e7"
+      }
+    },
+    {
       "identity" : "parsing",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swift-langs/Parsing.git",
@@ -164,6 +218,15 @@
       }
     },
     {
+      "identity" : "plate",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/leviouwendijk/plate.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "07b390f46f5523cb9aac6dfc4049987ddb6d9870"
+      }
+    },
+    {
       "identity" : "position",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swift-lco/Position.git",
@@ -179,6 +242,15 @@
       "state" : {
         "branch" : "master",
         "revision" : "613fb9e91d2d0c631592372f38b975a99f0e0765"
+      }
+    },
+    {
+      "identity" : "processes",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Processes.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "a64bf55f826c56482c7db04d4a2590bffd8b2c78"
       }
     },
     {
@@ -254,6 +326,42 @@
       }
     },
     {
+      "identity" : "swift-subprocess",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-subprocess.git",
+      "state" : {
+        "revision" : "dbe21bd7dfd4ffef8c32588918542a8abfa1b54c",
+        "version" : "1.0.2"
+      }
+    },
+    {
+      "identity" : "swift-syntax",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-syntax.git",
+      "state" : {
+        "revision" : "79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1",
+        "version" : "603.0.2"
+      }
+    },
+    {
+      "identity" : "swift-system",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-system.git",
+      "state" : {
+        "revision" : "640e5755b5826f4437eaeedd366fd776737db62c",
+        "version" : "1.9.0"
+      }
+    },
+    {
+      "identity" : "swiftsemantics",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-tooling/SwiftSemantics.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "0b0660792511de2e1a30f99344787eab24304592"
+      }
+    },
+    {
       "identity" : "syntax",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swift-langs/Syntax.git",
@@ -296,6 +404,24 @@
       "state" : {
         "branch" : "master",
         "revision" : "1c0d1a3709915782007c48d50e2745f64fc877a7"
+      }
+    },
+    {
+      "identity" : "version",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Version.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "1b7348424610d2a0cfd61ba52bc77726028c8fbf"
+      }
+    },
+    {
+      "identity" : "writers",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Writers.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "0038522270152035b184510b01bc8ae432e63ed1"
       }
     }
   ],
