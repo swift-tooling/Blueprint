@@ -95,7 +95,7 @@ public extension Blueprint {
                 }
                 facts.append(Extractor.extract(bytes: bytes, path: source.path, module: source.module, profile: profile))
             }
-            return Index.build(root: root.path, modules: modules, files: facts)
+            return Index.build(root: root.path, modules: modules, files: facts, profile: profile)
         }
 
         /// The nearest directory at or above `url` that holds a `Package.swift`, or `url` itself.

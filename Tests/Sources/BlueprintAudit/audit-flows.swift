@@ -13,6 +13,10 @@ enum AuditFlows {
     /// Precision required of lexical, qualified and labels edges.
     static let gate = 0.99
 
+    /// Recall floor over references that spell the symbol's name (not `Self`,
+    /// not subscript brackets). Raised as resolution improves; a drop fails.
+    static let recallFloor = 0.97
+
     struct Run {
         let report: Audit.Report
         let planted: Audit.Finding
@@ -67,6 +71,7 @@ enum AuditFlows {
                 .field("sourcekit references", "\(report.references)"),
                 .field("precision (resolved)", percent(precision)),
                 .field("recall (certain edges)", percent(report.recall)),
+                .field("recall (name spellings)", percent(spelledRecall(report))),
                 .field("seconds", String(format: "%.1f", report.seconds)),
                 .field("matched at byte column only", "\(report.byteColumns)"),
                 .section("bases", report.bases.sorted { $0.key < $1.key }.map { key, tally in
@@ -88,6 +93,7 @@ enum AuditFlows {
                 diagnostics.append(.field("findings", out))
             }
             try Expect.true(precision >= gate, "precision \(percent(precision)) ≥ \(percent(gate))")
+            try Expect.true(spelledRecall(report) >= recallFloor, "recall \(percent(spelledRecall(report))) ≥ \(percent(recallFloor))")
             return diagnostics
         },
 
@@ -101,6 +107,14 @@ enum AuditFlows {
             return []
         },
     ]
+
+    /// Recall leaving out SourceKit references that do not spell the name.
+    static func spelledRecall(_ report: Audit.Report) -> Double {
+        let unspelled = report.missed.filter { $0.key.hasPrefix("spelled") }.values.reduce(0) { $0 + $1.count }
+        let references = report.references - unspelled
+        let found = report.bases.values.reduce(0) { $0 + $1.confirmed }
+        return references == 0 ? 1 : Double(found) / Double(references)
+    }
 
     static func percent(_ value: Double) -> String {
         String(format: "%.2f%%", value * 100)

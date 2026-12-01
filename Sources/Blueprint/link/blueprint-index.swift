@@ -35,9 +35,10 @@ public extension Blueprint {
         public static func build(
             root: String,
             modules: [Module],
-            files: [FileFacts]
+            files: [FileFacts],
+            profile: Profile = .swift
         ) -> Index {
-            var linker = Linker(files: files, modules: modules)
+            var linker = Linker(files: files, modules: modules, profile: profile)
             linker.link()
 
             var incoming = Array(repeating: [Int](), count: linker.symbols.count)
@@ -169,11 +170,15 @@ private struct Linker {
     var supertypes: [String: [Int]] = [:]
     /// Extension declaration → the type it extends.
     var extensionTargets: [Int: [Int: Int]] = [:]
+    /// The language's data: library member types for chains.
+    let profile: Blueprint.Profile
 
     init(
         files: [Blueprint.FileFacts],
-        modules: [Blueprint.Module]
+        modules: [Blueprint.Module],
+        profile: Blueprint.Profile
     ) {
+        self.profile = profile
         self.files = files
         self.modules = modules
         self.roles = Dictionary(modules.map { ($0.name, $0.role) }, uniquingKeysWith: { first, _ in first })
@@ -677,7 +682,7 @@ private struct Linker {
         }
         var current: Int? = scope
         while let s = current {
-            if locals[f][s]?[name] != nil {
+            if let local = locals[f][s]?[name], !isShorthandOverOuter(local, named: name, file: f) {
                 return .local
             }
             let sc = facts.scopes[s]
@@ -968,8 +973,7 @@ private struct Linker {
         while let s = current {
             // `if let x {` over a property or parameter points back at the
             // outer `x`: look past it.
-            if let local = locals[f][s]?[name],
-               !(facts.declarations[local].typeText == nil && facts.declarations[local].initializer == [.name(name)]) {
+            if let local = locals[f][s]?[name], !isShorthandOverOuter(local, named: name, file: f) {
                 return declared(facts.declarations[local], file: f)
             }
             let sc = facts.scopes[s]
@@ -995,6 +999,13 @@ private struct Linker {
             return declared(declaration(of: first), file: symbols[first].file)
         }
         return nil
+    }
+
+    /// `if let x {` where `x` is a property or parameter: the binding stands
+    /// for the outer `x` (renaming it renames this), so lookups go past it.
+    func isShorthandOverOuter(_ local: Int, named name: String, file f: Int) -> Bool {
+        let d = files[f].declarations[local]
+        return d.typeText == nil && d.initializer == [.name(name)]
     }
 
     // MARK: implicit members
@@ -1261,11 +1272,21 @@ private struct Linker {
                 return nil
             }
         }
-        guard let path = memberPath(of: type) else { return nil }
+        // A library type: what the profile knows of it.
+        func known() -> TypeRef? {
+            guard labels == nil, let typeName = Self.normalizedTypeName(bare),
+                  let text = profile.knownMembers[typeName]?[name]
+            else { return nil }
+            return type.with(text)
+        }
+        guard let path = memberPath(of: type) else { return known() }
         if let nested = typesByPath[path + "." + name]?.first {
             return typeRef(of: nested)
         }
         let found = inheritedMembers(of: path, named: name, file: type.file)
+        if found.isEmpty {
+            return known()
+        }
         switch narrow(found, labels: labels, trailing: false, base: .inferred) {
         case let .resolved(member, _), let .dispatch(member):
             return resultType(of: member, called: labels != nil, depth: depth)

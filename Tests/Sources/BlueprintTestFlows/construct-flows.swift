@@ -42,6 +42,12 @@ enum ConstructFlows {
     func pick() -> Mode {
         return .fast
     }
+    func pickIf(_ xs: [Int]) -> Mode {
+        if xs.contains(where: { $0 > 0 }) {
+            return .slow
+        }
+        return .fast
+    }
     func go(m: Mode) {
         run(.fast)
         _ = m == .slow
@@ -155,6 +161,18 @@ enum ConstructFlows {
     }
     extension Outer.Inner {}
     struct Outer { struct Inner {} }
+    extension UInt8 { static let lessThan: UInt8 = 0x3C }
+    struct Words {
+        var required: Edge
+        func scan(_ s: String, edges: [Edge]) {
+            let required = self.required
+            _ = required.weight
+            for ch in s.utf8 {
+                _ = ch == .lessThan
+            }
+            _ = edges.enumerated().map { i, e in e.weight + i }
+        }
+    }
     """
 
     static let memberwise = """
@@ -275,6 +293,7 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, implicit, "case .fast:", "fast"), "references Mode.fast inferred", "switch subject")
             try Expect.equal(FixtureWorld.at(index, implicit, "case .slow, .fast", "slow"), "references Mode.slow inferred", "case list")
             try Expect.equal(FixtureWorld.at(index, implicit, "return .fast", "fast"), "references Mode.fast inferred", "return type")
+            try Expect.equal(FixtureWorld.at(index, implicit, "return .slow", "slow"), "references Mode.slow inferred", "return inside an if whose condition has a closure")
             try Expect.equal(FixtureWorld.at(index, implicit, "all([.slow", "slow"), "references Mode.slow inferred", "array literal argument")
             try Expect.equal(FixtureWorld.at(index, implicit, "Config(mode: .slow)", "slow"), "references Mode.slow inferred", "memberwise argument")
             try Expect.equal(FixtureWorld.at(index, implicit, "if case .slow = m", "slow"), "references Mode.slow inferred", "if case")
@@ -321,6 +340,7 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, bindings, "_ = item.name", "name"), "references Item.name inferred", "enumerated element")
             try Expect.equal(FixtureWorld.at(index, bindings, "_ = spare.name", "name"), "references Item.name qualified", "guard let shorthand over a property")
             try Expect.equal(FixtureWorld.at(index, bindings, "_ = extra.name", "name"), "references Item.name qualified", "if let shorthand over a parameter")
+            try Expect.equal(FixtureWorld.at(index, bindings, "guard let spare else", "spare"), "references Box.spare lexical", "the shorthand names the property")
             try Expect.equal(FixtureWorld.at(index, bindings, "Box(items: [.empty])", "empty"), "references Item.empty inferred", "argument of a declared init")
             let calls = index.edges.filter { $0.name == "Box" && $0.relation == .calls }.compactMap { $0.target.map { index.symbols[$0].display } }
             try Expect.equal(calls, ["Box", "Box.init(items:)"], "a constructor call reaches the type and its declared init")
@@ -336,6 +356,9 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, closures, "total, e in", "weight"), "references Edge.weight inferred", "second parameter of reduce")
             try Expect.equal(FixtureWorld.at(index, closures, "flag ? .a : .b", "a"), "references Kind.a inferred", "ternary as an argument")
             try Expect.equal(FixtureWorld.at(index, closures, "extension Outer.Inner", "Inner"), "extends Outer.Inner lexical", "qualified extension")
+            try Expect.equal(FixtureWorld.at(index, closures, "_ = required.weight", "weight"), "references Edge.weight inferred", "a contextual keyword as a local name")
+            try Expect.equal(FixtureWorld.at(index, closures, "ch == .lessThan", "lessThan"), "references UInt8.lessThan inferred", "String.utf8 elements, known to the profile")
+            try Expect.equal(FixtureWorld.at(index, closures, "i, e in e.weight", "weight"), "references Edge.weight inferred", "enumerated closure element")
             return []
         },
 

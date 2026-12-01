@@ -313,8 +313,12 @@ private struct Walker {
         if let pending = pendingBody, pending.level == groupStack.count {
             kind = pending.kind
             owner = pending.owner
+            pendingBody = nil
+        } else if let pending = pendingBody, pending.level > groupStack.count {
+            pendingBody = nil
         }
-        pendingBody = nil
+        // A closure inside the condition (`if xs.contains(where: { … }) {`)
+        // leaves the pending body for the brace that follows.
         let index = facts.scopes.count
         facts.scopes.append(
             Blueprint.Scope(kind: kind, parent: currentScope, owner: owner, line: Int(tokens[i].line))
@@ -359,6 +363,11 @@ private struct Walker {
               let positions = Self.elementParameters[text(method)],
               let receiver = chain(endingAt: method - 2, minimum: 1)
         else { return nil }
+        // `xs.enumerated().map { i, x in`: the element is the second name.
+        if positions == [true], receiver.count >= 3,
+           receiver[receiver.count - 2] == .member("enumerated"), receiver[receiver.count - 1] == .call([]) {
+            return [nil, Array(receiver.dropLast(2)) + [.element]]
+        }
         let element = receiver + [.element]
         return positions.map { $0 ? element : nil }
     }
@@ -371,7 +380,10 @@ private struct Walker {
             }
             scopeStack.removeLast()
         }
-        pendingBody = nil
+        // Closing a closure inside a condition keeps the statement's pending body.
+        if let pending = pendingBody, pending.level >= groupStack.count {
+            pendingBody = nil
+        }
         i += 1
         atHead = atGroupBase
         if atHead {
@@ -410,7 +422,7 @@ private struct Walker {
             i += 1
             return
         }
-        if profile.keywords.contains(name) {
+        if isHardKeyword(name) {
             if profile.controlKeywords.contains(name) {
                 pendingBody = PendingBody(kind: .control, owner: nil, level: groupStack.count)
                 if name == "for" {
@@ -486,7 +498,7 @@ private struct Walker {
                 n = k
             }
         }
-        if isIdent(n), !profile.keywords.contains(text(n)) {
+        if isIdent(n), !isHardKeyword(text(n)) {
             var typeText: String?
             if isPunct(n + 1, .colon) {
                 let end = findTypeEnd(from: n + 2, stops: [.brace, .newline, .equals, .comma])
@@ -497,6 +509,10 @@ private struct Walker {
                 && (isPunct(n + 1, .comma) || isPunct(n + 1, .openBrace) || isNewline(n + 1) || (isIdent(n + 1) && text(n + 1) == "else"))
             // `if let x {`: the same value, unwrapped; copy what the shadowed local knows.
             let shadowed = shorthand ? visibleLocal(named: name) : nil
+            if shorthand, shadowed == nil {
+                // `if let reason {` names the outer `reason` too.
+                recordOccurrence(at: n, hint: .bare)
+            }
             addLocal(name, at: n, typeText: typeText ?? shadowed.flatMap { facts.declarations[$0].typeText })
             let declared = facts.declarations.count - 1
             if typeText == nil, isOp(n + 1, "="), let steps = chain(startingAt: n + 2, braceEnds: true) {
@@ -511,7 +527,7 @@ private struct Walker {
             let close = matchingClose(n)
             var k = n + 1
             while k < close {
-                if isIdent(k), text(k) != "_", !profile.keywords.contains(text(k)), !isPunct(k + 1, .colon) {
+                if isIdent(k), text(k) != "_", !isHardKeyword(text(k)), !isPunct(k + 1, .colon) {
                     addLocal(text(k), at: k)
                 }
                 k += 1
@@ -547,7 +563,7 @@ private struct Walker {
                     }
                     break
                 }
-                if !afterColon, !profile.keywords.contains(w) {
+                if !afterColon, !isHardKeyword(w) {
                     addLocal(w, at: k)
                 }
             } else if isPunct(k, .colon) {
@@ -563,7 +579,7 @@ private struct Walker {
     /// The declaration index of the single name bound by `for x in`, or nil for patterns.
     func lastForLocal(from start: Int, to inIndex: Int) -> Int? {
         var names = 0
-        for k in start..<inIndex where isIdent(k) && !profile.keywords.contains(text(k)) {
+        for k in start..<inIndex where isIdent(k) && !isHardKeyword(text(k)) {
             names += 1
         }
         guard names == 1, isIdent(start), inIndex == start + 1 else { return nil }
@@ -609,7 +625,7 @@ private struct Walker {
                 let next = j + 1
                 let followed = isPunct(next, .comma) || isPunct(next, .closeParen) || isPunct(next, .colon) || next == end
                 let typed = isPunct(j - 1, .colon) || isOp(j - 1, "->")
-                if followed, !typed, !profile.keywords.contains(w) {
+                if followed, !typed, !isHardKeyword(w) {
                     addLocal(w, at: j)
                     if !isPunct(next, .colon), let chains, position < chains.count, let steps = chains[position] {
                         facts.declarations[facts.declarations.count - 1].initializer = steps
@@ -661,7 +677,7 @@ private struct Walker {
                     default:
                         if rt.hasPrefix("$") {
                             receiver = .dollar(rt)
-                        } else if profile.keywords.contains(rt) {
+                        } else if isHardKeyword(rt) {
                             shape = .implicitMember
                         } else {
                             receiver = dottedReceiver(endingAt: r)
@@ -804,7 +820,7 @@ private struct Walker {
         }
         if c == .openBracket {
             // A literal, not a subscript: nothing subscriptable right before it.
-            let subscripted = (isIdent(opener - 1) && !profile.keywords.contains(text(opener - 1)))
+            let subscripted = (isIdent(opener - 1) && !isHardKeyword(text(opener - 1)))
                 || isPunct(opener - 1, .closeParen) || isPunct(opener - 1, .closeBracket)
             guard opener > 0, !subscripted else {
                 return nil
@@ -978,7 +994,7 @@ private struct Walker {
                 if w == "case" {
                     return j
                 }
-                if profile.keywords.contains(w), w != "let", w != "var" {
+                if isHardKeyword(w), w != "let", w != "var" {
                     return nil
                 }
             }
@@ -1029,6 +1045,12 @@ private struct Walker {
     }
 
     // MARK: chains
+
+    /// A keyword wherever it appears; contextual ones (`required`, `lazy`,
+    /// `optional`, …) are ordinary names outside a declaration's head.
+    func isHardKeyword(_ word: String) -> Bool {
+        profile.keywords.contains(word) && !profile.contextualKeywords.contains(word)
+    }
 
     /// `?` or `!` written against the value before it: `a?`, `b!`.
     func isPostfixUnwrap(_ k: Int) -> Bool {
@@ -1098,7 +1120,7 @@ private struct Walker {
                 }
                 continue
             }
-            if word != "self", word != "Self", profile.keywords.contains(word) {
+            if word != "self", word != "Self", isHardKeyword(word) {
                 return nil
             }
             reversed.append(.name(word))
@@ -1121,7 +1143,7 @@ private struct Walker {
         }
         guard isIdent(k) else { return nil }
         let head = text(k)
-        if head != "self", head != "Self", profile.keywords.contains(head) {
+        if head != "self", head != "Self", isHardKeyword(head) {
             return nil
         }
         var steps: [Blueprint.ChainStep] = [.name(head)]
@@ -1823,7 +1845,7 @@ private struct Walker {
         if hasDefault {
             var d = typeEnd + 1
             while d < end {
-                if isIdent(d), !profile.keywords.contains(text(d)), !isArgumentLabelInRange(d) {
+                if isIdent(d), !isHardKeyword(text(d)), !isArgumentLabelInRange(d) {
                     recordOccurrence(at: d, hint: .bare)
                 }
                 d += 1
@@ -1860,7 +1882,7 @@ private struct Walker {
                 let close = matchingClose(n)
                 var j = n + 1
                 while j < close {
-                    if isIdent(j), text(j) != "_", !profile.keywords.contains(text(j)) {
+                    if isIdent(j), text(j) != "_", !isHardKeyword(text(j)) {
                         names.append((text(j), j))
                     }
                     j += 1

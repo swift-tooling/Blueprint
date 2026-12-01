@@ -13,6 +13,12 @@ public extension Blueprint {
         public var controlKeywords: Set<String>
         /// Words that never name a symbol.
         public var keywords: Set<String>
+        /// Keywords that are ordinary names outside a declaration's head
+        /// (`let required = …`, `x.optional`).
+        public var contextualKeywords: Set<String>
+        /// Member types of library types the world does not declare, as
+        /// written: `String.utf8` → `[UInt8]`. Lets chains continue through them.
+        public var knownMembers: [String: [String: String]]
         /// Words that are keywords only at a statement head inside an accessor body.
         public var accessorWords: Set<String>
         /// Words that are effects or modifiers inside type text, kept with a trailing space.
@@ -33,7 +39,9 @@ public extension Blueprint {
             accessorWords: Set<String>,
             typeWords: Set<String>,
             lineDirectives: Set<String>,
-            importKeyword: String
+            importKeyword: String,
+            contextualKeywords: Set<String> = [],
+            knownMembers: [String: [String: String]] = [:]
         ) {
             self.language = language
             self.fileExtensions = fileExtensions
@@ -47,6 +55,8 @@ public extension Blueprint {
             self.typeWords = typeWords
             self.lineDirectives = lineDirectives
             self.importKeyword = importKeyword
+            self.contextualKeywords = contextualKeywords
+            self.knownMembers = knownMembers
         }
     }
 }
@@ -110,6 +120,21 @@ public extension Blueprint.Profile {
         accessorWords: ["get", "set", "willSet", "didSet", "_read", "_modify", "init", "yield"],
         typeWords: ["some", "any", "inout", "borrowing", "consuming", "each", "repeat", "sending"],
         lineDirectives: ["#if", "#elseif", "#else", "#endif", "#warning", "#error", "#sourceLocation"],
-        importKeyword: "import"
+        importKeyword: "import",
+        contextualKeywords: [
+            "open", "convenience", "dynamic", "final", "lazy", "mutating", "nonmutating",
+            "optional", "override", "required", "unowned", "weak", "indirect",
+            "prefix", "postfix", "infix",
+        ],
+        knownMembers: [
+            "String": [
+                "utf8": "[UInt8]", "utf16": "[UInt16]", "unicodeScalars": "[Unicode.Scalar]",
+                "count": "Int", "isEmpty": "Bool",
+            ],
+            "Substring": [
+                "utf8": "[UInt8]", "utf16": "[UInt16]", "unicodeScalars": "[Unicode.Scalar]",
+                "count": "Int", "isEmpty": "Bool",
+            ],
+        ]
     )
 }

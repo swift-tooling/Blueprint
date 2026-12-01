@@ -148,7 +148,13 @@ enum Audit {
             }
 
             for site in expected.subtracting(matched).sorted() {
-                let reason = why(site: site, symbol: symbol.id, at: edgesAt[site] ?? [], index: index)
+                var reason = why(site: site, symbol: symbol.id, at: edgesAt[site] ?? [], index: index)
+                // Not a spelling of the name: SourceKit counts `Self` and
+                // subscript brackets as references to the type or subscript.
+                let word = text.word(at: site)
+                if reason == "not seen", word != symbol.name {
+                    reason = "spelled \"\(word)\" (not the name)"
+                }
                 report.missed[reason, default: []].append(.init(symbol: symbol.key, site: site, detail: reason))
             }
         }
@@ -218,9 +224,29 @@ enum AuditError: Error, CustomStringConvertible {
 struct SourceText {
     let root: URL
     private var maps: [String: Position.TextMap] = [:]
+    private var sources: [String: String] = [:]
 
     init(root: URL) {
         self.root = root.standardizedFileURL
+    }
+
+    /// The identifier (or single character) at a site, for classifying.
+    func word(at site: Audit.Site) -> String {
+        guard let source = sources[site.path] else { return "" }
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        guard site.line >= 1, site.line <= lines.count else { return "" }
+        let utf16 = Array(lines[site.line - 1].utf16)
+        var k = site.column - 1
+        guard k >= 0, k < utf16.count else { return "" }
+        var word: [UInt16] = []
+        while k < utf16.count, let scalar = Unicode.Scalar(utf16[k]), scalar == "_" || scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) {
+            word.append(utf16[k])
+            k += 1
+        }
+        if word.isEmpty {
+            word = [utf16[site.column - 1]]
+        }
+        return String(decoding: word, as: UTF16.self)
     }
 
     mutating func site(_ site: Blueprint.Site) throws -> Audit.Site {
@@ -249,6 +275,7 @@ struct SourceText {
         }
         let map = Position.TextMap(source: source)
         maps[path] = map
+        sources[path] = source
         return map
     }
 }
