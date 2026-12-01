@@ -1,4 +1,6 @@
+import ANSI
 import Blueprint
+import BlueprintTerminal
 import TestFlows
 
 /// The explorer's state machine: grow in place, refocus with a trail, back exactly.
@@ -40,6 +42,20 @@ enum ExplorationFlows {
             try Expect.equal(exploration.root, before.0, "back restores the root")
             try Expect.equal(exploration.selected, before.1, "and the selected row")
             try Expect.equal(exploration.expanded, before.2, "and what was open")
+            return []
+        },
+
+        TestFlow("explore-session", tags: ["exploration", "terminal"]) {
+            let index = SampleWorldFlows.world
+            let requirement = try FixtureWorld.symbol(index, "Shelving.place(_:at:)")
+            var session = ExploreSession(index: index, root: requirement)
+            let first = session.lines(rows: 24, columns: 100).map(stripANSI)
+            try Expect.equal(first.count, 24, "fills the rows it is given")
+            try Expect.true(first[0].hasPrefix("Shelving.place(_:at:)"), "the trail starts with the root")
+            try Expect.true(first.contains { $0.contains("├─") || $0.contains("└─") }, "children hang on rails")
+            try Expect.equal(session.handle(.down), .handled, "arrows are the explorer's")
+            try Expect.equal(session.handle(.char("x")), .ignored, "other keys go back to the host")
+            try Expect.equal(session.handle(.escape), .close, "escape closes")
             return []
         },
 

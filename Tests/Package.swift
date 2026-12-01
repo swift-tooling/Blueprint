@@ -29,6 +29,7 @@ let package = Package(
                 .product(name: "Blueprint", package: "Blueprint"),
                 .product(name: "BlueprintText", package: "Blueprint"),
                 .product(name: "BlueprintViews", package: "Blueprint"),
+                .product(name: "BlueprintTerminal", package: "Blueprint"),
                 .product(name: "Primitives", package: "Primitives"),
                 .product(name: "Reporting", package: "Reporting"),
                 .product(name: "TestFlows", package: "TestFlows"),

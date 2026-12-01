@@ -9,6 +9,7 @@ let package = Package(
         .library(name: "Blueprint", targets: ["Blueprint"]),
         .library(name: "BlueprintText", targets: ["BlueprintText"]),
         .library(name: "BlueprintViews", targets: ["BlueprintViews"]),
+        .library(name: "BlueprintTerminal", targets: ["BlueprintTerminal"]),
         .executable(name: "blueprint", targets: ["BlueprintCLI"]),
     ],
     dependencies: [
@@ -52,12 +53,26 @@ let package = Package(
             ],
             path: "Sources/BlueprintViews"
         ),
+        .target(
+            name: "BlueprintTerminal",
+            dependencies: [
+                "Blueprint",
+                "BlueprintViews",
+                .product(name: "Readers", package: "Readers"),
+                .product(name: "ANSI", package: "ANSI"),
+                .product(name: "Surface", package: "Surface"),
+                .product(name: "Terminal", package: "Terminal"),
+                .product(name: "TerminalReporting", package: "Terminal"),
+            ],
+            path: "Sources/BlueprintTerminal"
+        ),
         .executableTarget(
             name: "BlueprintCLI",
             dependencies: [
                 "Blueprint",
                 "BlueprintText",
                 "BlueprintViews",
+                "BlueprintTerminal",
                 .product(name: "Arguments", package: "Arguments"),
                 .product(name: "Reporting", package: "Reporting"),
                 .product(name: "TerminalReporting", package: "Terminal"),
