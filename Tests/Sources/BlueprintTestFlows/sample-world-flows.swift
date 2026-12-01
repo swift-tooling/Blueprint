@@ -118,8 +118,8 @@ enum SampleWorldFlows {
             try Expect.equal(FixtureWorld.site(index, t, 4, "top"), "references Crate.top qualified", "spelled receiver type")
             try Expect.equal(
                 FixtureWorld.site(index, t, 10, "place"),
-                "calls ?Shelf.place(_:)|Shelf.place(_:at:)|Shelving.place(_:at:) unresolved($0)",
-                "$0 stays unresolved"
+                "calls Shelving.place(_:at:) dispatch",
+                "$0 of forEach over [any Shelving] dispatches through the requirement"
             )
             try Expect.equal(FixtureWorld.site(index, t, 21, "place"), "calls Shelving.place(_:at:) dispatch", "any Shelving property")
             try Expect.equal(FixtureWorld.site(index, t, 22, "record"), "calls Ledger.record(_:) qualified", "property receiver")
@@ -150,7 +150,7 @@ enum SampleWorldFlows {
                 "callers including through the protocol"
             )
             let via = page.rows.filter { $0.via != nil }.compactMap { $0.symbol?.display }.sorted()
-            try Expect.equal(via, ["Audit.verify(_:)", "restock(_:from:)"], "dispatch callers come via the requirement")
+            try Expect.equal(via, ["Audit.verify(_:)", "Sweep.run(_:items:)", "restock(_:from:)"], "dispatch callers come via the requirement")
 
             let strict = index.expand(.init(symbol: implementation, depth: 1, dispatch: false, uncertain: false))
             try Expect.equal(

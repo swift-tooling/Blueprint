@@ -138,6 +138,25 @@ enum ConstructFlows {
     }
     """
 
+    static let closures = """
+    enum Kind { case a, b }
+    struct Edge { var weight: Int; var kind: Kind }
+    func label(kind: Kind) -> String { "" }
+    struct Graph {
+        var edges: [Edge]
+        func run(flag: Bool) {
+            _ = edges.map { $0.weight }
+            _ = edges.filter { edge in edge.weight > 0 }
+            _ = edges.sorted { a, b in a.weight < b.weight }
+            _ = edges.first(where: { $0.kind == .a })
+            _ = edges.reduce(0) { total, e in total + e.weight }
+            _ = label(kind: flag ? .a : .b)
+        }
+    }
+    extension Outer.Inner {}
+    struct Outer { struct Inner {} }
+    """
+
     static let memberwise = """
     struct Plain { var name: String }
     struct Custom {
@@ -305,6 +324,18 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, bindings, "Box(items: [.empty])", "empty"), "references Item.empty inferred", "argument of a declared init")
             let calls = index.edges.filter { $0.name == "Box" && $0.relation == .calls }.compactMap { $0.target.map { index.symbols[$0].display } }
             try Expect.equal(calls, ["Box", "Box.init(items:)"], "a constructor call reaches the type and its declared init")
+            return []
+        },
+
+        TestFlow("construct-closures", tags: ["construct", "resolution"]) {
+            let index = FixtureWorld.single(closures)
+            try Expect.equal(FixtureWorld.at(index, closures, "map { $0.weight }", "weight"), "references Edge.weight inferred", "$0 of map")
+            try Expect.equal(FixtureWorld.at(index, closures, "edge in edge.weight", "weight"), "references Edge.weight inferred", "named parameter of filter")
+            try Expect.equal(FixtureWorld.at(index, closures, "a, b in a.weight", "weight"), "references Edge.weight inferred", "both parameters of sorted")
+            try Expect.equal(FixtureWorld.at(index, closures, "$0.kind == .a", "a"), "references Kind.a inferred", "implicit member compared with $0.kind")
+            try Expect.equal(FixtureWorld.at(index, closures, "total, e in", "weight"), "references Edge.weight inferred", "second parameter of reduce")
+            try Expect.equal(FixtureWorld.at(index, closures, "flag ? .a : .b", "a"), "references Kind.a inferred", "ternary as an argument")
+            try Expect.equal(FixtureWorld.at(index, closures, "extension Outer.Inner", "Inner"), "extends Outer.Inner lexical", "qualified extension")
             return []
         },
 

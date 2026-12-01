@@ -16,6 +16,10 @@ public extension Blueprint {
         /// Index of the declaration whose body this scope is.
         public var owner: Int?
         public var line: Int
+        /// For a closure passed to a collection method (`xs.map {`,
+        /// `xs.sorted { a, b in`): the chain each parameter position (`$0`,
+        /// `$1`) takes its value from; nil where unknown.
+        public var parameters: [[ChainStep]?]?
 
         public init(
             kind: ScopeKind,

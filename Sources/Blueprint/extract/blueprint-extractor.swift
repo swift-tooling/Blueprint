@@ -327,8 +327,40 @@ private struct Walker {
         i += 1
         atHead = true
         if kind == .closure {
+            facts.scopes[index].parameters = closureParameters(braceAt: i - 1)
             declareClosureParameters()
         }
+    }
+
+    /// Collection methods whose closure parameters are elements, by position.
+    static let elementParameters: [String: [Bool]] = [
+        "map": [true], "compactMap": [true], "flatMap": [true], "filter": [true], "forEach": [true],
+        "contains": [true], "first": [true], "firstIndex": [true], "last": [true], "lastIndex": [true],
+        "allSatisfy": [true], "drop": [true], "prefix": [true], "removeAll": [true], "partition": [true],
+        "sorted": [true, true], "sort": [true, true], "min": [true, true], "max": [true, true],
+        "reduce": [false, true],
+    ]
+
+    /// `xs.map {`, `xs.first(where: {`: the chain each closure parameter
+    /// takes its value from, when the receiver is a chain.
+    func closureParameters(braceAt b: Int) -> [[Blueprint.ChainStep]?]? {
+        var method = b - 1
+        if isPunct(b - 1, .closeParen), let opener = matchingOpen(b - 1) {
+            // A trailing closure after arguments: `xs.reduce(0) { acc, x in`.
+            method = opener - 1
+        } else if !(isIdent(method) && isPunct(method - 1, .dot)) {
+            // Inside the call's parentheses: `first(where: {`, `map({`.
+            guard isPunct(b - 1, .openParen) || isPunct(b - 1, .colon) || isPunct(b - 1, .comma),
+                  let (opener, _) = enclosingOpener(before: b), isPunct(opener, .openParen)
+            else { return nil }
+            method = opener - 1
+        }
+        guard isIdent(method), isPunct(method - 1, .dot),
+              let positions = Self.elementParameters[text(method)],
+              let receiver = chain(endingAt: method - 2, minimum: 1)
+        else { return nil }
+        let element = receiver + [.element]
+        return positions.map { $0 ? element : nil }
     }
 
     mutating func closeBrace() {
@@ -569,6 +601,8 @@ private struct Walker {
         if isPunct(j, .openBracket) {
             j = matchingClose(j) + 1
         }
+        let chains = facts.scopes[currentScope].parameters
+        var position = 0
         while j < end {
             if isIdent(j) {
                 let w = text(j)
@@ -577,6 +611,10 @@ private struct Walker {
                 let typed = isPunct(j - 1, .colon) || isOp(j - 1, "->")
                 if followed, !typed, !profile.keywords.contains(w) {
                     addLocal(w, at: j)
+                    if !isPunct(next, .colon), let chains, position < chains.count, let steps = chains[position] {
+                        facts.declarations[facts.declarations.count - 1].initializer = steps
+                    }
+                    position += 1
                 }
             }
             j += 1
@@ -834,11 +872,17 @@ private struct Walker {
                     depth += 1
                 case .openParen, .openBracket, .openBrace:
                     if depth == 0 {
-                        return nil
+                        // `f(c ? .a : .b)`: the conditional is the argument.
+                        return sawQuestion && isPunct(j, .openParen) ? argument(at: j + 1) : nil
                     }
                     depth -= 1
                 case .comma where depth == 0:
-                    return nil
+                    return sawQuestion ? argument(at: j + 1) : nil
+                case .colon where depth == 0:
+                    // `kind: c ? .a : .b`
+                    if sawQuestion, isIdent(j - 1), isPunct(j - 2, .openParen) || isPunct(j - 2, .comma) || isNewline(j - 2) {
+                        return argument(at: j + 1)
+                    }
                 default:
                     break
                 }
@@ -1054,7 +1098,7 @@ private struct Walker {
                 }
                 continue
             }
-            if word != "self", word != "Self", profile.keywords.contains(word) || word.hasPrefix("$") {
+            if word != "self", word != "Self", profile.keywords.contains(word) {
                 return nil
             }
             reversed.append(.name(word))
@@ -1077,7 +1121,7 @@ private struct Walker {
         }
         guard isIdent(k) else { return nil }
         let head = text(k)
-        if head != "self", head != "Self", profile.keywords.contains(head) || head.hasPrefix("$") {
+        if head != "self", head != "Self", profile.keywords.contains(head) {
             return nil
         }
         var steps: [Blueprint.ChainStep] = [.name(head)]
@@ -1843,8 +1887,10 @@ private struct Walker {
                 while isIdent(v), text(v) == "try" || text(v) == "await" {
                     v += 1
                 }
+                // `Name(…)`, `Name<…>(…)`, `Name { }` start as a Name; anything
+                // dotted (`Foo.shared`, `A.B(…)`) is typed through its chain.
                 if isIdent(v), text(v).first?.isUppercase == true,
-                   isPunct(v + 1, .openParen) || isPunct(v + 1, .dot) || isOpenAngle(v + 1) || isPunct(v + 1, .openBrace) {
+                   isPunct(v + 1, .openParen) || isOpenAngle(v + 1) || isPunct(v + 1, .openBrace) {
                     for d in declarations {
                         facts.declarations[d].inferredType = text(v)
                     }

@@ -588,7 +588,12 @@ private struct Linker {
             )
         case .type, .inheritance, .extended, .attribute:
             // The edge names what is spelled: a typealias, not what it stands for.
-            if let target = resolveType(occurrence.name, file: f, scope: occurrence.scope, context: occurrence.context, followingAlias: false) {
+            // `extension Outer.Inner`: the last component, through its qualifier.
+            var spelled = occurrence.name
+            if case let .name(qualifier)? = occurrence.receiver {
+                spelled = qualifier + "." + occurrence.name
+            }
+            if let target = resolveType(spelled, file: f, scope: occurrence.scope, context: occurrence.context, followingAlias: false) {
                 return .resolved(target, .lexical)
             }
             if isGenericParameter(occurrence.name, file: f, scope: occurrence.scope, context: occurrence.context) {
@@ -730,7 +735,10 @@ private struct Linker {
         case .superValue:
             return .unresolved("super", memberCandidates(named: name))
         case let .dollar(token):
-            return .unresolved(token, memberCandidates(named: name))
+            guard let type = dollarType(token, file: f, scope: scope, context: context) else {
+                return .unresolved(token, memberCandidates(named: name))
+            }
+            return member(name, on: type, base: .inferred, file: f, labels: labels, trailing: trailing)
         case let .constructed(typeName):
             if let type = resolveType(typeName, file: f, scope: scope, context: context) {
                 return lookup(name, inPath: fullPath(type), typeSymbol: nil, file: f, labels: labels, trailing: trailing)
@@ -1131,6 +1139,8 @@ private struct Linker {
         var current: TypeRef?
         if head == "self" || head == "Self" {
             current = enclosingTypePath(file: f, scope: scope, context: context).map { TypeRef(text: $0, file: f, scope: scope) }
+        } else if head.hasPrefix("$") {
+            current = dollarType(head, file: f, scope: scope, context: context, depth: depth + 1)
         } else if head.first?.isUppercase == true {
             guard let type = resolveType(head, file: f, scope: scope, context: context) else { return nil }
             current = typeRef(of: type)
@@ -1167,6 +1177,24 @@ private struct Linker {
             }
         }
         return current
+    }
+
+    /// `$0`, `$1` in a closure passed to a collection method: the element
+    /// type its scope recorded for that position.
+    func dollarType(_ token: String, file f: Int, scope: Int, context: Int?, depth: Int = 0) -> TypeRef? {
+        guard let position = Int(token.dropFirst()) else { return nil }
+        var current: Int? = scope
+        while let s = current {
+            let sc = files[f].scopes[s]
+            if sc.kind == .closure {
+                guard let parameters = sc.parameters, position < parameters.count, let steps = parameters[position] else {
+                    return nil
+                }
+                return chainType(steps, file: f, scope: sc.parent ?? s, context: context, depth: depth + 1)
+            }
+            current = sc.parent
+        }
+        return nil
     }
 
     /// A type symbol as a reference that resolves from anywhere: its full path
