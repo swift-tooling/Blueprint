@@ -1,5 +1,7 @@
 import Blueprint
+import BlueprintViews
 import Primitives
+import Reporting
 import TestFlows
 
 /// The index through Primitives' shapes: neighbourhood graphs and outline trees.
@@ -32,6 +34,30 @@ enum ProjectionFlows {
             let hood = index.neighbourhood(.init(symbol: implementation, depth: 2, limit: 3))
             try Expect.equal(hood.graph.nodes.count, 3, "stops at the limit")
             try Expect.true(hood.truncated, "and says so")
+            return []
+        },
+
+        TestFlow("views-neighbourhood-document", tags: ["views"]) {
+            let index = SampleWorldFlows.world
+            let implementation = try FixtureWorld.symbol(index, "Shelf.place(_:at:)")
+            let document = try BlueprintViews.neighbourhood(index.neighbourhood(.init(symbol: implementation)))
+            try Expect.equal(document.title, "Who uses Shelf.place(_:at:)", "title")
+            guard case let .graph(graph) = document.blocks[1], case let .table(table) = document.blocks[2] else {
+                throw TestFlowAssertionFailure(label: "blocks", message: "expected facts, graph, table")
+            }
+            try Expect.equal(graph.nodes.count, 6, "graph block carries the neighbourhood")
+            try Expect.equal(document.datasets.first { $0.id == table.dataset }?.rows.count, graph.edges.count, "one table row per drawn edge")
+            return []
+        },
+
+        TestFlow("views-outline-document", tags: ["views"]) {
+            let index = SampleWorldFlows.world
+            let path = index.files[0].path
+            guard let outline = index.outline(path: path), let tree = index.outlineTree(path: path) else {
+                throw TestFlowAssertionFailure(label: "outline", message: "no outline")
+            }
+            let document = try BlueprintViews.outline(outline, tree: tree)
+            try Expect.equal(document.datasets[0].rows.count, outline.entries.count, "one row per declaration")
             return []
         },
 

@@ -1,5 +1,5 @@
 {
-  "originHash" : "d2fc5bc94be0b53e9c127fb3fdda207bad0fd3b6d9b7a4883aff666993d8b576",
+  "originHash" : "eea0c838305254e8417f1a1beecf7d7d28347a7bd7e068b36701c38e51be0a2e",
   "pins" : [
     {
       "identity" : "arguments",
@@ -110,6 +110,15 @@
       }
     },
     {
+      "identity" : "math",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Math.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "e13992ac1b882ed145b9db4837b0714a1c4bead4"
+      }
+    },
+    {
       "identity" : "methods",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swift-lco/Methods.git",
@@ -179,6 +188,15 @@
       "state" : {
         "branch" : "master",
         "revision" : "47030d9a4c38299e040ed8024908e2cf4aa96663"
+      }
+    },
+    {
+      "identity" : "reporting",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-lco/Reporting.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "073ae9021b5e606684bf35e1bfa1dd2ee393106c"
       }
     },
     {

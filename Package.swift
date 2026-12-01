@@ -8,6 +8,7 @@ let package = Package(
     products: [
         .library(name: "Blueprint", targets: ["Blueprint"]),
         .library(name: "BlueprintText", targets: ["BlueprintText"]),
+        .library(name: "BlueprintViews", targets: ["BlueprintViews"]),
         .executable(name: "blueprint", targets: ["BlueprintCLI"]),
     ],
     dependencies: [
@@ -17,6 +18,7 @@ let package = Package(
         .package(url: "https://github.com/swift-lco/Search.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Arguments.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Primitives.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Reporting.git", branch: "master"),
     ],
     targets: [
         .target(
@@ -36,6 +38,16 @@ let package = Package(
                 "Blueprint",
             ],
             path: "Sources/BlueprintText"
+        ),
+        .target(
+            name: "BlueprintViews",
+            dependencies: [
+                "Blueprint",
+                .product(name: "Reporting", package: "Reporting"),
+                .product(name: "Search", package: "Search"),
+                .product(name: "Primitives", package: "Primitives"),
+            ],
+            path: "Sources/BlueprintViews"
         ),
         .executableTarget(
             name: "BlueprintCLI",
