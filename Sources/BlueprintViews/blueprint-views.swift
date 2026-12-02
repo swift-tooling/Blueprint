@@ -280,13 +280,74 @@ public enum BlueprintViews {
         })
     }
 
+    public struct ReportRow: Sendable, Codable, Hashable {
+        public let key: String
+        public let display: String
+        public let path: String
+        public let line: Int
+        /// Users for a hub, uncertain edges for an uncertain-only symbol, 0 otherwise.
+        public let count: Int
+
+        public init(key: String, display: String, path: String, line: Int, count: Int) {
+            self.key = key
+            self.display = display
+            self.path = path
+            self.line = line
+            self.count = count
+        }
+    }
+
+    public struct CrossingRow: Sendable, Codable, Hashable {
+        public let from: String
+        public let to: String
+        public let edges: Int
+
+        public init(from: String, to: String, edges: Int) {
+            self.from = from
+            self.to = to
+            self.edges = edges
+        }
+    }
+
+    public struct ReportView: Sendable, Codable, Hashable {
+        public let symbols: Int
+        public let hubs: [ReportRow]
+        public let crossings: [CrossingRow]
+        public let uncertainOnly: [ReportRow]
+        public let unreferenced: [ReportRow]
+        public let unreferencedTotal: Int
+
+        public init(symbols: Int, hubs: [ReportRow], crossings: [CrossingRow], uncertainOnly: [ReportRow], unreferenced: [ReportRow], unreferencedTotal: Int) {
+            self.symbols = symbols
+            self.hubs = hubs
+            self.crossings = crossings
+            self.uncertainOnly = uncertainOnly
+            self.unreferenced = unreferenced
+            self.unreferencedTotal = unreferencedTotal
+        }
+
+        public init(_ report: Blueprint.Report) {
+            func row(_ s: Blueprint.SymbolSummary, _ count: Int) -> ReportRow {
+                ReportRow(key: s.key, display: s.display, path: s.path, line: s.line, count: count)
+            }
+            self.init(
+                symbols: report.symbols,
+                hubs: report.hubs.map { row($0.symbol, $0.users) },
+                crossings: report.crossings.map { CrossingRow(from: $0.from, to: $0.to, edges: $0.edges) },
+                uncertainOnly: report.uncertainOnly.map { row($0.symbol, $0.edges) },
+                unreferenced: report.unreferenced.map { row($0, 0) },
+                unreferencedTotal: report.unreferencedTotal
+            )
+        }
+    }
+
     /// The hub report: hubs, module crossings, uncertain-only and unreferenced symbols.
-    public static func report(_ report: Blueprint.Report) throws -> ReportDocument {
-        func symbolRows(_ items: [(Blueprint.SymbolSummary, Int)]) -> [ReportDataset.Row] {
-            items.map { symbol, count in
+    public static func report(_ view: ReportView) throws -> ReportDocument {
+        func symbolRows(_ items: [ReportRow]) -> [ReportDataset.Row] {
+            items.map { item in
                 ReportDataset.Row(
-                    values: [.text(symbol.display), .integer(Int64(count)), .text("\(symbol.path):\(symbol.line)")],
-                    sources: [ReportSource(namespace: "blueprint.symbol", identifier: symbol.key)]
+                    values: [.text(item.display), .integer(Int64(item.count)), .text("\(item.path):\(item.line)")],
+                    sources: [ReportSource(namespace: "blueprint.symbol", identifier: item.key)]
                 )
             }
         }
@@ -295,37 +356,39 @@ public enum BlueprintViews {
             StructuredField("count", kind: .integer),
             StructuredField("declared", kind: .text),
         ]
-        let hubs = try ReportDataset(id: "hubs", columns: symbolColumns,
-                                     rows: symbolRows(report.hubs.map { ($0.symbol, $0.users) }), coverage: .complete)
+        let hubs = try ReportDataset(id: "hubs", columns: symbolColumns, rows: symbolRows(view.hubs), coverage: .complete)
         let crossings = try ReportDataset(
             id: "crossings",
             columns: [StructuredField("from", kind: .text), StructuredField("to", kind: .text), StructuredField("edges", kind: .integer)],
-            rows: report.crossings.map { .init(values: [.text($0.from), .text($0.to), .integer(Int64($0.edges))]) },
+            rows: view.crossings.map { .init(values: [.text($0.from), .text($0.to), .integer(Int64($0.edges))]) },
             coverage: .complete
         )
-        let uncertain = try ReportDataset(id: "uncertain", columns: symbolColumns,
-                                          rows: symbolRows(report.uncertainOnly.map { ($0.symbol, $0.edges) }), coverage: .complete)
-        let unreferenced = try ReportDataset(id: "unreferenced", columns: symbolColumns,
-                                             rows: symbolRows(report.unreferenced.map { ($0, 0) }),
-                                             coverage: report.unreferenced.count < report.unreferencedTotal
-                                                 ? .partial(offset: 0, total: report.unreferencedTotal) : .complete)
+        let uncertain = try ReportDataset(id: "uncertain", columns: symbolColumns, rows: symbolRows(view.uncertainOnly), coverage: .complete)
+        let unreferenced = try ReportDataset(
+            id: "unreferenced", columns: symbolColumns, rows: symbolRows(view.unreferenced),
+            coverage: view.unreferenced.count < view.unreferencedTotal ? .partial(offset: 0, total: view.unreferencedTotal) : .complete
+        )
         var blocks: [ReportBlock] = [
             .facts(.init(facts: [
-                .init("Symbols", "\(report.symbols)"),
-                .init("Unreferenced", "\(report.unreferencedTotal) (check before deleting)"),
+                .init("Symbols", "\(view.symbols)"),
+                .init("Unreferenced", "\(view.unreferencedTotal) (check before deleting)"),
             ])),
             .table(.init(dataset: "hubs", columns: ["symbol", "count", "declared"], title: "Hubs (distinct certain users)")),
         ]
-        if !report.crossings.isEmpty {
+        if !view.crossings.isEmpty {
             blocks.append(.table(.init(dataset: "crossings", columns: ["from", "to", "edges"], title: "Module crossings")))
         }
-        if !report.uncertainOnly.isEmpty {
+        if !view.uncertainOnly.isEmpty {
             blocks.append(.table(.init(dataset: "uncertain", columns: ["symbol", "count", "declared"], title: "Used only uncertainly")))
         }
-        if !report.unreferenced.isEmpty {
+        if !view.unreferenced.isEmpty {
             blocks.append(.table(.init(dataset: "unreferenced", columns: ["symbol", "declared"], title: "No references found")))
         }
         return try ReportDocument(title: "Code report", datasets: [hubs, crossings, uncertain, unreferenced], blocks: blocks)
+    }
+
+    public static func report(_ report: Blueprint.Report) throws -> ReportDocument {
+        try self.report(ReportView(report))
     }
 
     public static func neighbourhood(_ hood: Blueprint.Neighbourhood) throws -> ReportDocument {
