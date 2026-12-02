@@ -12,13 +12,13 @@ enum ExploreCommand: RunnableArgumentCommand {
     static func components() throws -> [CommandComponentLowerable] {
         [
             about("Explore callers (or, with Tab, what a symbol uses) as a tree that grows in place."),
-            arg("symbol", as: String.self, help: "A name, qualified name or key that names one symbol."),
+            arg("symbol", as: String.self, arity: .optional, help: "A name, qualified name or key that names one symbol."),
             flag("out", negation: .none, help: "Start with what the symbol uses (default: who uses it)."),
         ] + CLIOptions.world()
     }
 
     static func run(_ invocation: ParsedInvocation) async throws {
-        let query = try invocation.require("symbol", as: String.self)
+        let query = try invocation.query("symbol")
         let world = try CLIWorld(invocation)
         var session = ExploreSession(
             index: world.index,

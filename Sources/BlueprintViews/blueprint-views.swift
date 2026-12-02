@@ -391,6 +391,50 @@ public enum BlueprintViews {
         try self.report(ReportView(report))
     }
 
+    /// Content matches grouped by symbol: one table row per match.
+    public static func contains(_ result: Blueprint.ContainsResult) throws -> ReportDocument {
+        var rows: [ReportDataset.Row] = []
+        for hit in result.hits {
+            for match in hit.matches {
+                rows.append(
+                    ReportDataset.Row(
+                        values: [
+                            .text(hit.symbol?.display ?? "(file level)"),
+                            .text(match.material.rawValue),
+                            .text("\(match.site.path.split(separator: "/").last.map(String.init) ?? match.site.path):\(match.site.line)"),
+                            .text(match.line),
+                        ],
+                        sources: hit.symbol.map { [ReportSource(namespace: "blueprint.symbol", identifier: $0.key)] } ?? []
+                    )
+                )
+            }
+        }
+        let matches = try ReportDataset(
+            id: "matches",
+            columns: [
+                StructuredField("symbol", kind: .text),
+                StructuredField("material", kind: .text),
+                StructuredField("site", kind: .text),
+                StructuredField("line", kind: .text),
+            ],
+            rows: rows,
+            coverage: result.truncated ? .partial(offset: 0, total: result.total) : .complete
+        )
+        let materials = result.materials.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: " · ")
+        return try ReportDocument(
+            title: "Contains \(result.text)",
+            datasets: [matches],
+            blocks: [
+                .facts(.init(facts: [
+                    .init("Matches", "\(result.total)"),
+                    .init("Places", "\(result.hits.count)"),
+                    .init("Material", materials.isEmpty ? "—" : materials),
+                ])),
+                .table(.init(dataset: "matches", columns: ["symbol", "material", "site", "line"])),
+            ]
+        )
+    }
+
     public static func neighbourhood(_ hood: Blueprint.Neighbourhood) throws -> ReportDocument {
         try neighbourhood(NeighbourhoodView(hood))
     }

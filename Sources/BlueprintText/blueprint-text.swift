@@ -115,6 +115,36 @@ public enum BlueprintText {
         """
     }
 
+    public static func contains(_ result: Blueprint.ContainsResult, summary: Bool = false) -> String {
+        guard result.total > 0 else {
+            return "Nothing contains \(result.text) with these settings."
+        }
+        let materials = result.materials.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: " · ")
+        var lines = ["\(result.text): \(result.total) match\(result.total == 1 ? "" : "es") in \(result.hits.count) place\(result.hits.count == 1 ? "" : "s") · \(materials)"]
+        for hit in result.hits {
+            lines.append("")
+            if summary {
+                lines.removeLast()
+                let place = hit.symbol.map { "\($0.display)  \($0.path):\($0.line)" } ?? "(file level)  \(hit.path)"
+                lines.append(pad("\(hit.count)", 7) + place)
+                continue
+            }
+            if let symbol = hit.symbol {
+                lines.append("\(symbol.display)  (\(hit.count))  \(symbol.path):\(symbol.line)  \(symbol.key)")
+            } else {
+                lines.append("(file level)  (\(hit.count))  \(hit.path)")
+            }
+            for match in hit.matches {
+                lines.append("  " + pad("\(match.site.line)", 6) + pad(match.material.rawValue, 9) + match.line)
+            }
+        }
+        if result.truncated, !summary {
+            lines.append("")
+            lines.append("(every place is listed with its count; lines are capped by --limit. --summary lists places only)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     public static func report(_ report: Blueprint.Report) -> String {
         var lines = ["\(report.symbols) symbols"]
         lines.append("")

@@ -20,6 +20,7 @@ enum CLIFailure: Error, LocalizedError {
     case noSuchFile(String)
     case noSymbol(String)
     case ambiguous(String)
+    case missingQuery(String)
     /// Exit with a code; the result was already printed.
     case quiet(CLIExit)
 
@@ -27,6 +28,7 @@ enum CLIFailure: Error, LocalizedError {
         switch self {
         case .noSuchFile, .noSymbol: .noMatch
         case .ambiguous: .ambiguous
+        case .missingQuery: .usage
         case let .quiet(code): code
         }
     }
@@ -39,9 +41,25 @@ enum CLIFailure: Error, LocalizedError {
             return "no symbol named \(query)"
         case let .ambiguous(text):
             return text
+        case let .missingQuery(name):
+            return "missing \(name); for text starting with a dash put it after --, as in `blueprint find -- --wc`"
         case .quiet:
             return nil
         }
+    }
+}
+
+extension ParsedInvocation {
+    /// A positional query, or what follows `--` (`blueprint find -- --wc`):
+    /// text that starts with a dash cannot be a positional before `--`.
+    func query(_ name: String) throws -> String {
+        if let value = try value(ParamName(name), as: String.self) {
+            return value
+        }
+        guard !passthrough.isEmpty else {
+            throw CLIFailure.missingQuery(name)
+        }
+        return passthrough.joined(separator: " ")
     }
 }
 
@@ -126,18 +144,21 @@ enum FindCommand: RunnableArgumentCommand {
     static func components() throws -> [CommandComponentLowerable] {
         [
             about("Find symbols by name (place), qualified name (Shelving.place), labels (place(_:at:)), key, or a quoted literal (\"stock_audit\")."),
-            arg("query", as: String.self, help: "What to look for."),
+            arg("query", as: String.self, arity: .optional, help: "What to look for (after -- when it starts with a dash)."),
             opt("limit", as: Int.self, help: "Maximum results (default 20)."),
         ] + CLIOptions.world()
     }
 
     static func run(_ invocation: ParsedInvocation) async throws {
-        let query = try invocation.require("query", as: String.self)
+        let query = try invocation.query("query")
         let limit = try invocation.value("limit", as: Int.self) ?? 20
         let world = try CLIWorld(invocation)
         let result = world.index.find(query, limit: limit)
         try world.emit(result) { BlueprintText.find(result) }
         if result.symbols.isEmpty {
+            if !world.json {
+                print("For text inside the code (strings, comments), try `blueprint contains -- \(query)`.")
+            }
             throw CLIFailure.quiet(.noMatch)
         }
     }
@@ -177,7 +198,7 @@ enum ExpandCommand: RunnableArgumentCommand {
     static func components() throws -> [CommandComponentLowerable] {
         [
             about("Walk the edges around a symbol, page by page, with a frontier of what lies beyond."),
-            arg("symbol", as: String.self, help: "A name, qualified name or key that names one symbol."),
+            arg("symbol", as: String.self, arity: .optional, help: "A name, qualified name or key that names one symbol."),
             flag("out", negation: .none, help: "Follow outgoing edges (default: incoming)."),
             opt("depth", as: Int.self, help: "Rings to walk (default 1)."),
             opt("page", as: Int.self, help: "Page number (default 1)."),
@@ -189,7 +210,7 @@ enum ExpandCommand: RunnableArgumentCommand {
     }
 
     static func run(_ invocation: ParsedInvocation) async throws {
-        let query = try invocation.require("symbol", as: String.self)
+        let query = try invocation.query("symbol")
         let world = try CLIWorld(invocation)
         let request = Blueprint.ExpandRequest(
             symbol: try world.symbol(query),
@@ -214,6 +235,59 @@ enum ExpandCommand: RunnableArgumentCommand {
         }
         let page = world.index.expand(request)
         try world.emit(page) { BlueprintText.page(page) }
+    }
+}
+
+enum ContainsCommand: RunnableArgumentCommand {
+    static let name = "contains"
+
+    static func components() throws -> [CommandComponentLowerable] {
+        [
+            about("Text anywhere in the sources, grouped by the symbol it sits in: strings, comments and code. `find` matches names; this matches contents."),
+            arg("text", as: String.self, arity: .optional, help: "The text (after -- when it starts with a dash: `contains -- --wc`)."),
+            opt("in", as: String.self, help: "Materials to search: literals, comments, code, comma-separated (default all)."),
+            opt("exclude", as: String.self, arity: .variadic, help: "Leave out lines containing this text; repeatable."),
+            flag("ignore-case", negation: .none, help: "Match regardless of case."),
+            flag("sources-only", negation: .none, help: "Leave out test and benchmark modules."),
+            flag("summary", negation: .none, help: "One line per place with its count, no match lines."),
+            opt("limit", as: Int.self, help: "Match lines to list (default 200); every place is counted and listed."),
+            CLIOptions.view,
+        ] + CLIOptions.world()
+    }
+
+    static func run(_ invocation: ParsedInvocation) async throws {
+        let text = try invocation.query("text")
+        let world = try CLIWorld(invocation)
+        var materials = Set(Blueprint.Material.allCases)
+        if let raw = try invocation.value("in", as: String.self) {
+            materials = Set(raw.split(separator: ",").compactMap { word -> Blueprint.Material? in
+                switch word.trimmingCharacters(in: .whitespaces) {
+                case "literals", "literal", "strings": .literal
+                case "comments", "comment": .comment
+                case "code": .code
+                default: nil
+                }
+            })
+        }
+        let result = world.index.contains(
+            Blueprint.ContainsRequest(
+                text: text,
+                materials: materials,
+                excluding: try invocation.values("exclude", as: String.self),
+                ignoreCase: try invocation.flag("ignore-case"),
+                sourcesOnly: try invocation.flag("sources-only"),
+                limit: try invocation.value("limit", as: Int.self) ?? 200
+            )
+        )
+        if try invocation.flag("view") {
+            try world.draw { try BlueprintViews.contains(result) }
+        } else {
+            let summary = try invocation.flag("summary")
+            try world.emit(result) { BlueprintText.contains(result, summary: summary) }
+        }
+        if result.total == 0 {
+            throw CLIFailure.quiet(.noMatch)
+        }
     }
 }
 

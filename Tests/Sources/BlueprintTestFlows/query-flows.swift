@@ -75,6 +75,42 @@ enum QueryFlows {
             return []
         },
 
+        TestFlow("contains-maps-contents", tags: ["query", "contains"]) {
+            let source = """
+            struct Card {
+                // uses --wc-gap from the theme
+                func stylesheet() -> String {
+                    let gap = "--wc-gap: 4px"
+                    return gap + "var(--wc-gap)"
+                }
+                static let css = \"\"\"
+                    .card { --wc-pad: 2px; }
+                    \"\"\"
+            }
+            func wcHelper() {}
+            """
+            let index = FixtureWorld.single(source)
+            let read: (String) -> [UInt8]? = { _ in Array(source.utf8) }
+
+            let all = index.contains(.init(text: "--wc"), read: read)
+            try Expect.equal(all.total, 4, "every occurrence")
+            try Expect.equal(all.materials, ["literal": 3, "comment": 1], "by material")
+            try Expect.equal(all.hits.first?.symbol?.display, "Card.stylesheet()", "grouped by the innermost symbol, most first")
+            try Expect.equal(all.hits.first?.count, 2, "with its count")
+            try Expect.true(all.hits.contains { $0.symbol?.display == "Card.css" }, "a multi-line literal belongs to its declaration")
+            try Expect.true(all.hits.contains { $0.symbol?.display == "Card" && $0.matches.first?.material == .comment }, "a comment in the type's body belongs to the type")
+
+            let literals = index.contains(.init(text: "--wc", materials: [.literal], excluding: ["var("]), read: read)
+            try Expect.equal(literals.total, 2, "literals only, lines with var( left out")
+
+            let capped = index.contains(.init(text: "--wc", limit: 1), read: read)
+            try Expect.equal(capped.hits.reduce(0) { $0 + $1.count }, 4, "a limit caps lines, never the count")
+            try Expect.true(capped.truncated, "and says so")
+
+            try Expect.equal(index.find("--wc").match, "none", "find matches names; text is not a name")
+            return []
+        },
+
         TestFlow("lookup-ambiguity", tags: ["query", "find"]) {
             let index = SampleWorldFlows.world
             guard case let .ambiguous(ids) = index.lookup("place") else {

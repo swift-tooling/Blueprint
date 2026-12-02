@@ -419,6 +419,7 @@ private struct Walker {
 
     mutating func closeBrace() {
         if scopeStack.count > 1 {
+            facts.scopes[currentScope].endLine = Int(tokens[i].line)
             let base = groupBase.removeLast()
             if groupStack.count > base {
                 groupStack.removeLast(groupStack.count - base)

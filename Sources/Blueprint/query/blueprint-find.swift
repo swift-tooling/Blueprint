@@ -138,6 +138,15 @@ public extension Blueprint.Index {
             return (ids, "exact")
         }
 
+        // Fuzzy search is for misspelt names; text that is not a name (`--wc`,
+        // a selector, a sentence) matches nothing, and `contains` searches contents.
+        let nameCharacters = base.unicodeScalars.allSatisfy {
+            $0 == "_" || $0 == "." || $0.properties.isAlphabetic || ("0"..."9").contains($0)
+        }
+        guard nameCharacters, base.unicodeScalars.contains(where: { $0.properties.isAlphabetic }) else {
+            return ([], "none")
+        }
+
         // Nothing by identity: fall back to ranked fuzzy search over symbol names.
         let similar = TextSearch.search(
             String(base),
