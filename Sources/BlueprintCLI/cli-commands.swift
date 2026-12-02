@@ -29,7 +29,7 @@ enum CLIOptions {
             opt(
                 "root",
                 as: String.self,
-                help: "A directory inside the package to map; defaults to the current directory."
+                help: "A directory to map from: its package, or a monorepo of packages. Default: the current directory's package, or its whole repository when that is a monorepo."
             ),
             flag(
                 "json",
@@ -56,7 +56,7 @@ struct CLIWorld {
         cwd = directory
         let rootArgument = try invocation.value("root", as: String.self)
         let start = rootArgument.map { URL(fileURLWithPath: $0, relativeTo: directory).standardizedFileURL } ?? directory
-        let root = Blueprint.Workspace.packageRoot(containing: start)
+        let root = rootArgument == nil ? Blueprint.Workspace.worldRoot(containing: start) : Blueprint.Workspace.packageRoot(containing: start)
         index = try Blueprint.Workspace.discover(root: root).index()
         json = try invocation.flag("json")
     }
