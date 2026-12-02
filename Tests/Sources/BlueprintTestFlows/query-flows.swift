@@ -27,6 +27,9 @@ enum QueryFlows {
                 throw TestFlowAssertionFailure(label: "place", message: "expected an ambiguous lookup")
             }
             try Expect.equal(ids.count, 3, "three declarations named place")
+            guard case .similar = index.lookup("Shelvng") else {
+                throw TestFlowAssertionFailure(label: "Shelvng", message: "a typo is close, not ambiguous")
+            }
             guard case .found = index.lookup("Shelf.place(_:at:)") else {
                 throw TestFlowAssertionFailure(label: "Shelf.place(_:at:)", message: "expected one symbol")
             }

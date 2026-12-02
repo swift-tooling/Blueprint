@@ -6,19 +6,41 @@ import Foundation
 import Reporting
 import TerminalReporting
 
+/// Exit codes scripts and agents can branch on without reading the text.
+enum CLIExit: Int32 {
+    case failure = 1
+    case usage = 2
+    /// Several symbols match; the candidates are printed.
+    case ambiguous = 3
+    /// Nothing matches (no symbol, no such file, an empty find).
+    case noMatch = 4
+}
+
 enum CLIFailure: Error, LocalizedError {
     case noSuchFile(String)
     case noSymbol(String)
     case ambiguous(String)
+    /// Exit with a code; the result was already printed.
+    case quiet(CLIExit)
+
+    var exit: CLIExit {
+        switch self {
+        case .noSuchFile, .noSymbol: .noMatch
+        case .ambiguous: .ambiguous
+        case let .quiet(code): code
+        }
+    }
 
     var errorDescription: String? {
         switch self {
         case let .noSuchFile(path):
             return "no source file \(path) in this world"
         case let .noSymbol(query):
-            return "no symbol matches \(query); try `blueprint find`"
+            return "no symbol named \(query)"
         case let .ambiguous(text):
             return text
+        case .quiet:
+            return nil
         }
     }
 }
@@ -82,9 +104,11 @@ struct CLIWorld {
         case let .found(id):
             return id
         case .missing:
-            throw CLIFailure.noSymbol(query)
+            throw CLIFailure.noSymbol(query + "; `blueprint find` searches more loosely")
         case let .ambiguous(ids):
             throw CLIFailure.ambiguous(BlueprintText.ambiguous(query, ids.map(index.summary)))
+        case let .similar(ids):
+            throw CLIFailure.noSymbol(query + BlueprintText.similar(ids.prefix(5).map(index.summary)))
         }
     }
 }
@@ -113,6 +137,9 @@ enum FindCommand: RunnableArgumentCommand {
         let world = try CLIWorld(invocation)
         let result = world.index.find(query, limit: limit)
         try world.emit(result) { BlueprintText.find(result) }
+        if result.symbols.isEmpty {
+            throw CLIFailure.quiet(.noMatch)
+        }
     }
 }
 

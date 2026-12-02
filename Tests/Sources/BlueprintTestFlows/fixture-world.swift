@@ -77,6 +77,11 @@ enum FixtureWorld {
             return id
         case .missing:
             throw TestFlowAssertionFailure(label: query, message: "no symbol")
+        case let .similar(ids):
+            throw TestFlowAssertionFailure(
+                label: query,
+                message: "no symbol; close: " + ids.map { index.symbols[$0].display }.joined(separator: ", ")
+            )
         case let .ambiguous(ids):
             throw TestFlowAssertionFailure(
                 label: query,

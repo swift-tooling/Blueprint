@@ -1,9 +1,26 @@
 import Arguments
+import Foundation
+import Terminal
 
 @main
 enum BlueprintCLI {
+    /// 0 found · 1 failed · 2 usage · 3 ambiguous · 4 no match.
     static func main() async {
-        await BlueprintCommand.main()
+        await BlueprintCommand.main(errorHandler: { error in
+            let code: CLIExit
+            switch error {
+            case let failure as CLIFailure:
+                code = failure.exit
+            case is ArgumentParseError:
+                code = .usage
+            default:
+                code = .failure
+            }
+            if let message = (error as? LocalizedError)?.errorDescription ?? (error is CLIFailure ? nil : "\(error)") {
+                Terminal.write("blueprint: \(message)\n", to: .standardError)
+            }
+            return code.rawValue
+        })
     }
 }
 
@@ -15,7 +32,7 @@ enum BlueprintCommand: ArgumentCommand {
             FindCommand.self,
             OutlineCommand.self,
             ExpandCommand.self,
-                ExploreCommand.self,
+            ExploreCommand.self,
             StatsCommand.self,
         ]
     }
@@ -23,7 +40,7 @@ enum BlueprintCommand: ArgumentCommand {
     static func components() throws -> [CommandComponentLowerable] {
         [
             about(
-                "A syntactic code map: declarations, references and how each was resolved, without a compiler. Read-only. The world is the Swift package containing --root (default: the current directory)."
+                "A syntactic code map: declarations, references and how each was resolved, without a compiler. Read-only. The world is the Swift package containing --root (default: the current directory), or its whole monorepo. Exit codes: 0 found, 1 failed, 2 usage, 3 ambiguous, 4 no match."
             ),
         ]
     }

@@ -22,7 +22,10 @@ public extension Blueprint {
 
     enum SymbolLookup: Sendable {
         case found(Int)
+        /// Several symbols carry the name; one must be chosen.
         case ambiguous([Int])
+        /// No symbol carries the name; these are close (ranked fuzzy search).
+        case similar([Int])
         case missing
     }
 }
@@ -61,7 +64,7 @@ public extension Blueprint.Index {
     func lookup(_ query: String) -> Blueprint.SymbolLookup {
         let (ids, match) = matches(query)
         guard match != "similar" else {
-            return ids.isEmpty ? .missing : .ambiguous(ids.sorted(by: rank))
+            return ids.isEmpty ? .missing : .similar(ids)
         }
         if ids.count == 1 {
             return .found(ids[0])

@@ -113,6 +113,11 @@ public enum BlueprintText {
         """
     }
 
+    /// `; close: a, b`, for a name nothing carries.
+    public static func similar(_ symbols: [Blueprint.SymbolSummary]) -> String {
+        symbols.isEmpty ? "" : "; close: " + symbols.map(\.display).joined(separator: ", ")
+    }
+
     public static func ambiguous(_ query: String, _ symbols: [Blueprint.SymbolSummary]) -> String {
         var lines = ["\(query) matches \(symbols.count) symbols; name one by its key or qualified name:"]
         for s in symbols.prefix(12) {
