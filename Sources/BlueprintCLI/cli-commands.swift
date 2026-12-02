@@ -4,6 +4,7 @@ import BlueprintText
 import BlueprintViews
 import Foundation
 import Reporting
+import Terminal
 import TerminalReporting
 
 /// Exit codes scripts and agents can branch on without reading the text.
@@ -101,9 +102,9 @@ struct CLIWorld {
         json = try invocation.flag("json")
     }
 
-    /// Draw a view document at the terminal's width (`COLUMNS`, else 100).
+    /// Draw a view document at the terminal's width (100 when piped).
     func draw(_ document: () throws -> ReportDocument) throws {
-        let columns = ProcessInfo.processInfo.environment["COLUMNS"].flatMap(Int.init) ?? 100
+        let columns = isatty(STDOUT_FILENO) == 1 ? max(40, Terminal.size(for: .standardOutput).columns) : 100
         print(TerminalReporting.Renderer().render(try document(), columns: columns))
     }
 
@@ -279,10 +280,10 @@ enum ContainsCommand: RunnableArgumentCommand {
                 limit: try invocation.value("limit", as: Int.self) ?? 200
             )
         )
+        let summary = try invocation.flag("summary")
         if try invocation.flag("view") {
-            try world.draw { try BlueprintViews.contains(result) }
+            try world.draw { try BlueprintViews.contains(result, summary: summary) }
         } else {
-            let summary = try invocation.flag("summary")
             try world.emit(result) { BlueprintText.contains(result, summary: summary) }
         }
         if result.total == 0 {

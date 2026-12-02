@@ -6,7 +6,11 @@ import Terminal
 enum BlueprintCLI {
     /// 0 found · 1 failed · 2 usage · 3 ambiguous · 4 no match.
     static func main() async {
-        await BlueprintCommand.main(errorHandler: { error in
+        var arguments = Array(CommandLine.arguments.dropFirst())
+        if let spec = try? BlueprintCommand.spec() {
+            arguments = TrailingOptions.normalized(arguments, root: spec)
+        }
+        await ArgumentProgram.main(arguments: arguments, command: BlueprintCommand.self, errorHandler: { error in
             let code: CLIExit
             switch error {
             case let failure as CLIFailure:

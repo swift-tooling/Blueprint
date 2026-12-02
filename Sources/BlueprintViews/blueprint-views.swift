@@ -391,8 +391,64 @@ public enum BlueprintViews {
         try self.report(ReportView(report))
     }
 
-    /// Content matches grouped by symbol: one table row per match.
-    public static func contains(_ result: Blueprint.ContainsResult) throws -> ReportDocument {
+    /// The places holding a text, most matches first: what the Agentic tool
+    /// attaches. `count` is matches in the place; line 0 means file level.
+    public static func places(text: String, total: Int, places rows: [ReportRow]) throws -> ReportDocument {
+        let places = try ReportDataset(
+            id: "places",
+            columns: [
+                StructuredField("count", kind: .integer),
+                StructuredField("symbol", kind: .text),
+                StructuredField("declared", kind: .text),
+            ],
+            rows: rows.map { row in
+                let file = row.path.split(separator: "/").last.map(String.init) ?? row.path
+                return ReportDataset.Row(
+                    values: [
+                        .integer(Int64(row.count)),
+                        .text(row.display),
+                        .text(row.line > 0 ? "\(file):\(row.line)" : file),
+                    ],
+                    sources: row.key.isEmpty ? [] : [ReportSource(namespace: "blueprint.symbol", identifier: row.key)]
+                )
+            },
+            coverage: .complete
+        )
+        return try ReportDocument(
+            title: "Contains \(text)",
+            datasets: [places],
+            blocks: [
+                .facts(.init(facts: [
+                    .init("Matches", "\(total)"),
+                    .init("Places", "\(rows.count)"),
+                ])),
+                .table(.init(dataset: "places", columns: ["count", "symbol", "declared"], title: "Places")),
+            ]
+        )
+    }
+
+    /// Content matches: every place with its count, then (unless `summary`)
+    /// one row per listed match.
+    public static func contains(_ result: Blueprint.ContainsResult, summary: Bool = false) throws -> ReportDocument {
+        let places = try ReportDataset(
+            id: "places",
+            columns: [
+                StructuredField("count", kind: .integer),
+                StructuredField("symbol", kind: .text),
+                StructuredField("declared", kind: .text),
+            ],
+            rows: result.hits.map { hit in
+                ReportDataset.Row(
+                    values: [
+                        .integer(Int64(hit.count)),
+                        .text(hit.symbol?.display ?? "(file level)"),
+                        .text("\(hit.path.split(separator: "/").last.map(String.init) ?? hit.path)" + (hit.symbol.map { ":\($0.line)" } ?? "")),
+                    ],
+                    sources: hit.symbol.map { [ReportSource(namespace: "blueprint.symbol", identifier: $0.key)] } ?? []
+                )
+            },
+            coverage: .complete
+        )
         var rows: [ReportDataset.Row] = []
         for hit in result.hits {
             for match in hit.matches {
@@ -421,18 +477,18 @@ public enum BlueprintViews {
             coverage: result.truncated ? .partial(offset: 0, total: result.total) : .complete
         )
         let materials = result.materials.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: " · ")
-        return try ReportDocument(
-            title: "Contains \(result.text)",
-            datasets: [matches],
-            blocks: [
-                .facts(.init(facts: [
-                    .init("Matches", "\(result.total)"),
-                    .init("Places", "\(result.hits.count)"),
-                    .init("Material", materials.isEmpty ? "—" : materials),
-                ])),
-                .table(.init(dataset: "matches", columns: ["symbol", "material", "site", "line"])),
-            ]
-        )
+        var blocks: [ReportBlock] = [
+            .facts(.init(facts: [
+                .init("Matches", "\(result.total)"),
+                .init("Places", "\(result.hits.count)"),
+                .init("Material", materials.isEmpty ? "—" : materials),
+            ])),
+            .table(.init(dataset: "places", columns: ["count", "symbol", "declared"], title: "Places")),
+        ]
+        if !summary {
+            blocks.append(.table(.init(dataset: "matches", columns: ["symbol", "material", "site", "line"], title: "Matches")))
+        }
+        return try ReportDocument(title: "Contains \(result.text)", datasets: [places, matches], blocks: blocks)
     }
 
     public static func neighbourhood(_ hood: Blueprint.Neighbourhood) throws -> ReportDocument {
