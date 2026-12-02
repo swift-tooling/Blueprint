@@ -21,6 +21,36 @@ enum QueryFlows {
             return []
         },
 
+        TestFlow("expand-weakest-hop", tags: ["query", "expand"]) {
+            let source = """
+            struct T { func a() {} }
+            func makeT() -> T { T() }
+            func b() {
+                let t = makeT()
+                t.a()
+            }
+            func c() { b() }
+            """
+            let index = FixtureWorld.single(source)
+            let a = try FixtureWorld.symbol(index, "T.a()")
+            let page = index.expand(.init(symbol: a, depth: 2))
+            let b = page.rows.first { $0.symbol?.display == "b()" }
+            let c = page.rows.first { $0.symbol?.display == "c()" }
+            try Expect.equal(b?.basisKind, "inferred", "b reaches a through an inferred receiver")
+            try Expect.equal(c?.basisKind, "lexical", "c calls b lexically")
+            try Expect.equal(c?.pathBasis, "inferred", "but c's path to a is only as certain as its weakest hop")
+
+            var exploration = Blueprint.Exploration(root: a)
+            exploration.move(1, in: index)
+            exploration.expand(in: index)
+            let row = exploration.rows(in: index).first { $0.symbol.display == "c()" }
+            try Expect.equal(row?.pathBasis, .inferred, "the explorer carries the same path basis")
+
+            let hood = index.neighbourhood(.init(symbol: a, depth: 2))
+            try Expect.equal(hood.certainty[index.symbols[try FixtureWorld.symbol(index, "c()")].key], .inferred, "and the neighbourhood graph")
+            return []
+        },
+
         TestFlow("lookup-ambiguity", tags: ["query", "find"]) {
             let index = SampleWorldFlows.world
             guard case let .ambiguous(ids) = index.lookup("place") else {

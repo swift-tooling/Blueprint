@@ -50,6 +50,8 @@ public extension Blueprint {
         public let uncertain: Int
         /// The walk reached `limit` before `depth`.
         public let truncated: Bool
+        /// Per symbol key: the weakest basis on its path from the focus.
+        public let certainty: [String: BasisKind]
     }
 
     /// One declaration of a file and what it contains.
@@ -73,16 +75,20 @@ public extension Blueprint.Index {
         var uncertain = 0
         var truncated = false
         var layer = [request.symbol]
+        var certainty: [Int: Blueprint.BasisKind] = [request.symbol: .lexical]
 
         depthLoop: for _ in 1...max(1, request.depth) {
             var next: [Int] = []
             for id in layer {
+                let parent = certainty[id] ?? .lexical
                 for step in steps(from: id, request: expand) {
                     let edge = step.edge
                     guard let neighbour = step.neighbour, step.via != nil || edge.basis.kind.isCertainSite else {
                         uncertain += 1
                         continue
                     }
+                    let hop = step.via != nil ? Blueprint.BasisKind.dispatch : edge.basis.kind
+                    let path = Blueprint.BasisKind.weakest(parent, hop)
                     if !seen.contains(neighbour) {
                         guard nodes.count < request.limit else {
                             truncated = true
@@ -91,6 +97,10 @@ public extension Blueprint.Index {
                         seen.insert(neighbour)
                         nodes.append(neighbour)
                         next.append(neighbour)
+                        certainty[neighbour] = path
+                    } else if let known = certainty[neighbour], path.weakness < known.weakness {
+                        // A stronger path to a symbol already reached wins.
+                        certainty[neighbour] = path
                     }
                     // User → used, whichever way the walk went.
                     let (source, destination) = request.direction == .incoming ? (neighbour, id) : (id, neighbour)
@@ -131,7 +141,8 @@ public extension Blueprint.Index {
             direction: request.direction,
             graph: graph,
             uncertain: uncertain,
-            truncated: truncated
+            truncated: truncated,
+            certainty: Dictionary(uniqueKeysWithValues: certainty.map { (symbols[$0.key].key, $0.value) })
         )
     }
 

@@ -74,6 +74,23 @@ public extension Blueprint {
             self == .lexical || self == .qualified || self == .labels || self == .inferred
         }
 
+        /// 0 for written or label-chosen targets, rising as certainty falls:
+        /// inferred, dispatch (decided at run time), candidates, unresolved.
+        public var weakness: Int {
+            switch self {
+            case .lexical, .qualified, .labels: 0
+            case .inferred: 1
+            case .dispatch: 2
+            case .candidates: 3
+            case .unresolved: 4
+            }
+        }
+
+        /// A path is as certain as its weakest hop.
+        public static func weakest(_ a: BasisKind, _ b: BasisKind) -> BasisKind {
+            a.weakness >= b.weakness ? a : b
+        }
+
         public var isCertainSite: Bool {
             isResolved || self == .dispatch
         }

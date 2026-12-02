@@ -117,6 +117,10 @@ public struct ExploreScreen {
             let via = row.via.map { " via \($0)" } ?? ""
             detail = "  \(arrow) \(relation)\(count) · \(row.basis ?? "")\(via) · \(site)"
         }
+        // Deeper rows say when their path is weaker than their own hop.
+        if row.depth > 1, let path = row.pathBasis, path.rawValue != row.basis {
+            detail += " · path \(path.rawValue)"
+        }
         if row.isCycle {
             detail += "  (already above)"
         }

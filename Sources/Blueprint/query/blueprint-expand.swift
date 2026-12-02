@@ -46,6 +46,9 @@ public extension Blueprint {
         public let site: Site
         public let basis: String
         public let basisKind: String
+        /// The weakest basis on the path from the focus to this row: a row
+        /// two hops out is only as certain as its weakest hop.
+        public let pathBasis: String
     }
 
     struct FrontierNode: Sendable, Codable, Hashable {
@@ -83,23 +86,30 @@ public extension Blueprint.Index {
         struct Found {
             var step: Step
             var depth: Int
+            var path: Blueprint.BasisKind
         }
 
         var order: [Found] = []
         var seen: Set<Int> = [request.symbol]
         var seenSites: Set<Int> = []
         var layer = [request.symbol]
+        // How certain each reached symbol is: the weakest hop from the focus.
+        var certainty: [Int: Blueprint.BasisKind] = [request.symbol: .lexical]
         for depth in 1...depthLimit {
             var next: [Int] = []
             for id in layer {
+                let parent = certainty[id] ?? .lexical
                 for step in steps(from: id, request: request) {
+                    let kind = step.via != nil ? Blueprint.BasisKind.dispatch : step.edge.basis.kind
+                    let path = Blueprint.BasisKind.weakest(parent, kind)
                     if let neighbour = step.neighbour {
                         guard seen.insert(neighbour).inserted else { continue }
+                        certainty[neighbour] = path
                         next.append(neighbour)
                     } else {
                         guard seenSites.insert(step.edge.id).inserted else { continue }
                     }
-                    order.append(Found(step: step, depth: depth))
+                    order.append(Found(step: step, depth: depth, path: path))
                 }
             }
             layer = next
@@ -133,7 +143,8 @@ public extension Blueprint.Index {
                     candidates: found.step.neighbour == nil ? edge.candidates.map { symbols[$0].display } : [],
                     site: edge.site,
                     basis: found.step.via != nil ? "dispatch via \(symbols[found.step.via!].display)" : edge.basis.description,
-                    basisKind: kind.rawValue
+                    basisKind: kind.rawValue,
+                    pathBasis: found.path.rawValue
                 )
             )
         }

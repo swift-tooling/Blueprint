@@ -91,7 +91,9 @@ public enum BlueprintText {
                 who = "(file level)"
             }
             let label = relationLabel(row.relation, direction: page.direction, viaRequirement: row.via != nil)
-            lines.append("  " + pad(label, 20) + pad(who, 34) + pad(row.basis, 30) + row.site.description)
+            // Deeper rows say when their path is weaker than their own hop.
+            let path = row.depth > 1 && row.pathBasis != row.basisKind ? "  (path \(row.pathBasis))" : ""
+            lines.append("  " + pad(label, 20) + pad(who, 34) + pad(row.basis, 30) + row.site.description + path)
         }
         lines.append("")
         lines.append("frontier  \(page.frontier.count) node\(page.frontier.count == 1 ? "" : "s") · \(page.furtherEdges) further edge\(page.furtherEdges == 1 ? "" : "s")")

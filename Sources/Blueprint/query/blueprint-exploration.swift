@@ -17,6 +17,8 @@ public extension Blueprint {
             public let sites: [Site]
             /// A requirement the call goes through (dispatch).
             public let via: String?
+            /// The weakest basis on the path from the root to this row; nil for the root.
+            public let pathBasis: BasisKind?
             /// The symbol is already an ancestor on this path.
             public let isCycle: Bool
             public let isExpanded: Bool
@@ -117,7 +119,7 @@ public extension Blueprint {
         /// The visible tree, depth first, as the rows a surface draws.
         public func rows(in index: Index) -> [Row] {
             var rows: [Row] = []
-            func visit(_ path: [Int], link: Link?, lastFlags: [Bool]) {
+            func visit(_ path: [Int], link: Link?, lastFlags: [Bool], certainty: BasisKind?) {
                 let symbol = path[path.count - 1]
                 let cycle = path.dropLast().contains(symbol)
                 let children = cycle ? [] : self.children(of: symbol, in: index)
@@ -130,6 +132,7 @@ public extension Blueprint {
                         basis: link?.basis,
                         sites: link?.sites ?? [],
                         via: link?.via.map { index.symbols[$0].display },
+                        pathBasis: certainty,
                         isCycle: cycle,
                         isExpanded: open,
                         hasChildren: !children.isEmpty,
@@ -138,10 +141,12 @@ public extension Blueprint {
                 )
                 guard open else { return }
                 for (offset, child) in children.enumerated() {
-                    visit(path + [child.symbol], link: child, lastFlags: lastFlags + [offset == children.count - 1])
+                    let hop = BasisKind(rawValue: child.basis) ?? .unresolved
+                    visit(path + [child.symbol], link: child, lastFlags: lastFlags + [offset == children.count - 1],
+                          certainty: certainty.map { BasisKind.weakest($0, hop) } ?? hop)
                 }
             }
-            visit([root], link: nil, lastFlags: [])
+            visit([root], link: nil, lastFlags: [], certainty: nil)
             return rows
         }
 
