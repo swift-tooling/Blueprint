@@ -151,11 +151,17 @@ public extension Blueprint.Index {
             if extendedWithConformance.contains(typeName) {
                 return false
             }
-            if case let .found(owner) = lookup(symbol.ownerPath) {
-                let declaration = files[symbols[owner].file].declarations[symbols[owner].declaration]
-                if declaration.inherits.contains(where: { !isInWorld($0) }) {
-                    return false
+            // The enclosing type or extension, from the declaration's own
+            // scopes (names repeat across packages of a monorepo).
+            let facts = files[symbol.file]
+            var scope: Int? = d.scope
+            while let current = scope {
+                if let owner = facts.scopes[current].owner, facts.declarations[owner].kind.isTypeLike || facts.declarations[owner].kind == .extension_ {
+                    if facts.declarations[owner].inherits.contains(where: { !isInWorld($0) }) {
+                        return false
+                    }
                 }
+                scope = facts.scopes[current].parent
             }
         }
         return true
