@@ -33,6 +33,7 @@ enum BlueprintCommand: ArgumentCommand {
             OutlineCommand.self,
             ExpandCommand.self,
             ExploreCommand.self,
+            ReportCommand.self,
             StatsCommand.self,
         ]
     }

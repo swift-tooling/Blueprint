@@ -41,6 +41,7 @@ private struct Header {
     var attributes: [Blueprint.Attribute] = []
     var access: Blueprint.Access?
     var isStatic = false
+    var isOverride = false
 }
 
 private enum TypeStop {
@@ -220,13 +221,21 @@ private struct Walker {
         return facts.declarations[o].kind
     }
 
+    /// Inside a body at any depth: a type declared in a function is local,
+    /// and so are its members (`struct Found { var path }` inside `expand`).
     func isLocalContext() -> Bool {
-        switch facts.scopes[currentScope].kind {
-        case .function, .accessor, .closure, .control:
-            return true
-        case .file, .type, .extension_:
-            return false
+        var scope: Int? = currentScope
+        while let s = scope {
+            switch facts.scopes[s].kind {
+            case .function, .accessor, .closure, .control:
+                return true
+            case .file:
+                return false
+            case .type, .extension_:
+                scope = facts.scopes[s].parent
+            }
         }
+        return false
     }
 
     func contextDeclaration() -> Int? {
@@ -813,7 +822,9 @@ private struct Walker {
             if isIdent(j) {
                 let w = text(j)
                 let next = j + 1
+                // `x in`, `x, y in`, `(x: T)`, and `x -> R in` (a written result type).
                 let followed = isPunct(next, .comma) || isPunct(next, .closeParen) || isPunct(next, .colon) || next == end
+                    || isOp(next, "->")
                 let typed = isPunct(j - 1, .colon) || isOp(j - 1, "->")
                 if followed, !typed, !isHardKeyword(w) {
                     addLocal(w, at: j)
@@ -1092,7 +1103,12 @@ private struct Walker {
                 }
                 if isOp(j, "?"), !isPostfixUnwrap(j) {
                     question = j
-                } else if question != nil, isPunct(j, .colon) {
+                } else if let question, isPunct(j, .colon) {
+                    // Both branches have one type; `nil` on one side says
+                    // nothing, so read the other.
+                    if isIdent(j + 1), text(j + 1) == "nil" {
+                        return chain(startingAt: question + 1, braceEnds: false, until: j)
+                    }
                     return chain(startingAt: j + 1, braceEnds: false)
                 }
             }
@@ -1520,7 +1536,7 @@ private struct Walker {
     /// the expression, or nil when the expression is anything but a chain.
     /// `braceEnds`: an opening brace ends it (`if let x = a.b {`) instead of
     /// starting a trailing closure.
-    func chain(startingAt start: Int, braceEnds: Bool) -> [Blueprint.ChainStep]? {
+    func chain(startingAt start: Int, braceEnds: Bool, until stop: Int? = nil) -> [Blueprint.ChainStep]? {
         var k = start
         while isIdent(k), text(k) == "try" || text(k) == "await" {
             k += 1
@@ -1576,6 +1592,7 @@ private struct Walker {
             break
         }
         guard k >= count
+            || k == stop
             || isNewline(k)
             || isPunct(k, .semicolon) || isPunct(k, .comma)
             || isPunct(k, .closeParen) || isPunct(k, .closeBrace) || isPunct(k, .closeBracket)
@@ -1756,6 +1773,7 @@ private struct Walker {
         )
         d.access = header.access
         d.isStatic = header.isStatic
+        d.isOverride = header.isOverride
         d.attributes = header.attributes.filter { !$0.name.isEmpty }
         d.isLocal = isLocalContext()
         d.isRequirement = currentOwnerKind() == .protocolType
@@ -1803,6 +1821,9 @@ private struct Walker {
                 }
                 if w == "static" {
                     header.isStatic = true
+                }
+                if w == "override" {
+                    header.isOverride = true
                 }
                 k += modifierWithArgument ? 4 : 1
                 sawPrefix = true

@@ -169,6 +169,8 @@ public extension Blueprint {
         public var visibleFrom: LabelSite?
         /// Declared directly in a protocol body.
         public var isRequirement: Bool
+        /// Written with `override`: used through its superclass.
+        public var isOverride: Bool = false
         /// Declared inside a function, closure or control body: kept for shadowing, not a symbol.
         public var isLocal: Bool
 

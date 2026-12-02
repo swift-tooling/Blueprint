@@ -115,6 +115,37 @@ public enum BlueprintText {
         """
     }
 
+    public static func report(_ report: Blueprint.Report) -> String {
+        var lines = ["\(report.symbols) symbols"]
+        lines.append("")
+        lines.append("hubs (distinct certain users · edges)")
+        for hub in report.hubs {
+            lines.append("  " + pad("\(hub.users) · \(hub.edges)", 12) + pad(hub.symbol.display, 48) + "\(hub.symbol.path):\(hub.symbol.line)")
+        }
+        if !report.crossings.isEmpty {
+            lines.append("")
+            lines.append("module crossings (certain edges)")
+            for crossing in report.crossings {
+                lines.append("  " + pad("\(crossing.edges)", 8) + "\(crossing.from) → \(crossing.to)")
+            }
+        }
+        if !report.uncertainOnly.isEmpty {
+            lines.append("")
+            lines.append("used only uncertainly (candidate or unresolved edges; check before renaming)")
+            for item in report.uncertainOnly {
+                lines.append("  " + pad("\(item.edges)", 8) + pad(item.symbol.display, 48) + "\(item.symbol.path):\(item.symbol.line)")
+            }
+        }
+        if !report.unreferenced.isEmpty {
+            lines.append("")
+            lines.append("no references found: \(report.unreferencedTotal) (not public; check before deleting: reflection, frameworks and code outside the world are not seen)")
+            for symbol in report.unreferenced {
+                lines.append("  " + pad(symbol.kind, 10) + pad(symbol.display, 48) + "\(symbol.path):\(symbol.line)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// `; close: a, b`, for a name nothing carries.
     public static func similar(_ symbols: [Blueprint.SymbolSummary]) -> String {
         symbols.isEmpty ? "" : "; close: " + symbols.map(\.display).joined(separator: ", ")

@@ -217,6 +217,28 @@ enum ExpandCommand: RunnableArgumentCommand {
     }
 }
 
+enum ReportCommand: RunnableArgumentCommand {
+    static let name = "report"
+
+    static func components() throws -> [CommandComponentLowerable] {
+        [
+            about("What matters here: most-used symbols, edges between modules, symbols only uncertain edges reach, and declarations nothing refers to."),
+            opt("limit", as: Int.self, help: "Rows per section (default 15)."),
+            CLIOptions.view,
+        ] + CLIOptions.world()
+    }
+
+    static func run(_ invocation: ParsedInvocation) async throws {
+        let world = try CLIWorld(invocation)
+        let report = world.index.report(limit: try invocation.value("limit", as: Int.self) ?? 15)
+        if try invocation.flag("view") {
+            try world.draw { try BlueprintViews.report(report) }
+            return
+        }
+        try world.emit(report) { BlueprintText.report(report) }
+    }
+}
+
 enum StatsCommand: RunnableArgumentCommand {
     static let name = "stats"
 

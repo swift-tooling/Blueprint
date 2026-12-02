@@ -215,6 +215,13 @@ enum ConstructFlows {
                 _ = pe.kind
             }
         }
+        func nilBranch(edges: [Edge], ok: Bool) {
+            let chosen = ok ? edges[0] : nil
+            _ = chosen?.kind
+            _ = edges.map { written -> Int in
+                written.weight
+            }
+        }
         func optionals(one: Edge?, many: [Edge]?) {
             _ = one.map { $0.weight }
             _ = many?.map { $0.kind }
@@ -529,6 +536,8 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, closures, "_ = hunk.weight", "weight"), "references Edge.weight inferred", "a local named like the method it calls")
             try Expect.equal(FixtureWorld.at(index, closures, "_ = e.kind", "kind"), "references Edge.kind inferred", "a range subscript is a slice")
             try Expect.equal(FixtureWorld.at(index, closures, "one.map { $0.weight }", "weight"), "references Edge.weight inferred", "Optional.map passes the wrapped value")
+            try Expect.equal(FixtureWorld.at(index, closures, "_ = chosen?.kind", "kind"), "references Edge.kind inferred", "a conditional with a nil branch")
+            try Expect.equal(FixtureWorld.at(index, closures, "written.weight", "weight"), "references Edge.weight inferred", "a closure parameter before a written result type")
             try Expect.equal(FixtureWorld.at(index, closures, "return .init(required:", "required"), "references Words.required qualified", "return .init in a -> Self function")
             try Expect.equal(FixtureWorld.at(index, closures, "case .a: .b", "b"), "references Kind.b inferred", "a switch as a getter's value")
             try Expect.equal(FixtureWorld.at(index, closures, "            item.weight", "weight"), "references Edge.weight inferred", "a closure parameter on the next line")
@@ -581,6 +590,26 @@ enum ConstructFlows {
             try Expect.equal(FixtureWorld.at(index, dsl, "lines.trimmed()", "trimmed"), "calls Array.trimmed() qualified", "Array extension on [String]")
             try Expect.equal(FixtureWorld.at(index, dsl, "_ = values[Name", "values"), "references Holder.values lexical", "subscripted name: the property")
             try Expect.equal(FixtureWorld.at(index, dsl, "-> P.Value?", "Value"), "references Payload.Value qualified", "associated type through a generic parameter")
+            return []
+        },
+
+        TestFlow("construct-local-types", tags: ["construct", "scope"]) {
+            let source = """
+            struct Step { var edge: Int }
+            struct Index {
+                func expand(steps: [Step]) {
+                    struct Found { var path: Int; var step: Step }
+                    var order: [Found] = []
+                    for found in order {
+                        _ = found.step.edge
+                    }
+                }
+            }
+            """
+            let index = FixtureWorld.single(source)
+            try Expect.false(index.symbols.contains { $0.display == "Index.path" }, "a local type's member is not the enclosing type's")
+            try Expect.false(index.symbols.contains { $0.name == "Found" }, "the local type is local")
+            try Expect.equal(FixtureWorld.at(index, source, "found.step.edge", "edge"), "references Step.edge inferred", "typing passes through a local type's members")
             return []
         },
 

@@ -51,6 +51,30 @@ enum QueryFlows {
             return []
         },
 
+        TestFlow("report-sections", tags: ["query", "report"]) {
+            let source = """
+            struct Hub { func use() {} }
+            func a(h: Hub) { h.use() }
+            func b(h: Hub) { h.use() }
+            private func forgotten() {}
+            public func exported() {}
+            protocol P { func p() }
+            struct Conformer: P { func p() {} }
+            class Base { func f() {} }
+            class Sub: Base { override func f() {} }
+            """
+            let index = FixtureWorld.single(source)
+            let report = index.report()
+            try Expect.equal(report.hubs.first?.symbol.display, "Hub", "the most-used symbol leads")
+            try Expect.equal(report.hubs.first { $0.symbol.display == "Hub.use()" }?.users, 2, "users are distinct symbols")
+            let unreferenced = report.unreferenced.map(\.display)
+            try Expect.true(unreferenced.contains("forgotten()"), "a private function nothing calls")
+            try Expect.false(unreferenced.contains("exported()"), "public API is not reported")
+            try Expect.false(unreferenced.contains("Conformer.p()"), "nor a requirement's implementation")
+            try Expect.false(unreferenced.contains("Sub.f()"), "nor an override")
+            return []
+        },
+
         TestFlow("lookup-ambiguity", tags: ["query", "find"]) {
             let index = SampleWorldFlows.world
             guard case let .ambiguous(ids) = index.lookup("place") else {

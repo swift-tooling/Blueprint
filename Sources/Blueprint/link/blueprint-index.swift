@@ -1539,7 +1539,9 @@ private struct Linker {
             else { return nil }
             return type.with(text)
         }
-        guard let path = memberPath(of: type) else { return known() }
+        guard let path = memberPath(of: type) else {
+            return localMemberType(name, on: type) ?? known()
+        }
         if let nested = typesByPath[path + "." + name]?.first {
             return typeRef(of: nested)
         }
@@ -1567,6 +1569,26 @@ private struct Linker {
               results.allSatisfy({ Self.normalizedTypeName(Self.unwrapped($0.text)) == name && resolve($0) == resolve(first) })
         else { return nil }
         return first
+    }
+
+    /// A member of a type declared inside a body (`struct Found { var step:
+    /// Step }` in a function): not a symbol, but typing passes through it.
+    func localMemberType(_ name: String, on type: TypeRef) -> TypeRef? {
+        guard let typeName = Self.normalizedTypeName(Self.unwrapped(type.text)), !typeName.contains(".") else { return nil }
+        let facts = files[type.file]
+        var current: Int? = type.scope
+        while let s = current {
+            if let declared = locals[type.file][s]?[typeName]?.last,
+               facts.declarations[declared].kind.isNominalType,
+               let body = facts.declarations[declared].body,
+               let member = locals[type.file][body]?[name]?.last {
+                let d = facts.declarations[member]
+                guard let text = d.typeText ?? d.inferredType else { return nil }
+                return TypeRef(text: text, file: type.file, scope: d.scope)
+            }
+            current = facts.scopes[s].parent
+        }
+        return nil
     }
 
     /// What using a symbol yields: a property's type, a function's return
