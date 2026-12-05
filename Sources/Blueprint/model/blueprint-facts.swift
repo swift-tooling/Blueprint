@@ -24,6 +24,10 @@ public extension Blueprint {
         public var parameters: [[ChainStep]?]?
         /// For a closure with a written result type: `{ x -> Node in`.
         public var result: String?
+        /// For a closure whose value the enclosing function returns through
+        /// `map`/`compactMap`/`flatMap` (`return xs.map { .x($0) }`): its
+        /// result is the function's, one level unwrapped.
+        public var forwardsResult: Bool?
 
         public init(
             kind: ScopeKind,
@@ -322,6 +326,9 @@ public extension Blueprint {
         case mapped
         /// Payload `position` of enum case `name`: what `case .name(let x)` binds.
         case payload(String, Int)
+        /// An array of the value so far: `xs.map { T(…) }` is `[T]`, written
+        /// as the closure's steps followed by this one.
+        case collected
     }
 
     /// A named argument label and where it is written.

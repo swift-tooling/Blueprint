@@ -341,6 +341,9 @@ private struct Walker {
         atHead = true
         if kind == .closure {
             facts.scopes[index].parameters = closureParameters(braceAt: i - 1)
+            if closureIsReturned(braceAt: i - 1) {
+                facts.scopes[index].forwardsResult = true
+            }
             declareClosureParameters()
         }
     }
@@ -389,6 +392,37 @@ private struct Walker {
 
     /// `xs.map {`, `xs.first(where: {`: the chain each closure parameter
     /// takes its value from, when the receiver is a chain.
+    /// `return a.b().map {` … `}` ending the statement: the trailing
+    /// closure of a mapping call that is the whole returned value.
+    func closureIsReturned(braceAt b: Int) -> Bool {
+        let method = b - 1
+        guard isIdent(method), ["map", "compactMap", "flatMap"].contains(text(method)), isPunct(method - 1, .dot)
+        else { return false }
+        // The statement ends with the closure.
+        var after = matchingClose(b) + 1
+        while after < count, isPostfixUnwrap(after) {
+            after += 1
+        }
+        guard after >= count || isNewline(after) || isPunct(after, .closeBrace) || isPunct(after, .semicolon)
+        else { return false }
+        // Back to the statement's start: only a chain (names, dots, groups,
+        // `?`/`!`) between `return` and the method.
+        var k = method - 1
+        while k >= 0 {
+            if isPunct(k, .closeParen) || isPunct(k, .closeBracket) || isPunct(k, .closeBrace) {
+                guard let open = matchingOpen(k) else { return false }
+                k = open - 1
+                continue
+            }
+            if isIdent(k), text(k) == "return" {
+                return true
+            }
+            guard isIdent(k) || isPunct(k, .dot) || isPostfixUnwrap(k) || isNewline(k) else { return false }
+            k -= 1
+        }
+        return false
+    }
+
     func closureParameters(braceAt b: Int) -> [[Blueprint.ChainStep]?]? {
         var method = b - 1
         if isPunct(b - 1, .closeParen), let opener = matchingOpen(b - 1) {
@@ -1488,6 +1522,11 @@ private struct Walker {
             // `xs.filter { … }.count`: a trailing closure after a member or call.
             if isPunct(k, .closeBrace), let open = matchingOpen(k), open > 0,
                (isIdent(open - 1) && isPunct(open - 2, .dot)) || isPunct(open - 1, .closeParen) {
+                // `xs.map { T(…) }`: an array of T, whatever xs holds.
+                if isIdent(open - 1), Self.collecting.contains(text(open - 1)),
+                   let body = typeCallBody(open: open, close: k) {
+                    return body + [.collected] + reversed.reversed()
+                }
                 if isIdent(open - 1) {
                     reversed.append(.call([Blueprint.ChainStep.trailingClosure]))
                     k = open - 1
@@ -1571,6 +1610,12 @@ private struct Walker {
             }
             // `xs.filter { … }`: a trailing closure is the call's last argument.
             // (`{}` marks the trailing closure so overloads narrow correctly.)
+            if !braceEnds, isPunct(k, .openBrace), case let .member(name)? = steps.last,
+               Self.collecting.contains(name), let body = typeCallBody(open: k, close: matchingClose(k)) {
+                steps = body + [.collected]
+                k = matchingClose(k) + 1
+                continue
+            }
             if !braceEnds, isPunct(k, .openBrace), case .member? = steps.last {
                 steps.append(.call([Blueprint.ChainStep.trailingClosure]))
                 k = matchingClose(k) + 1
@@ -1603,6 +1648,46 @@ private struct Walker {
             return nil
         }
         return steps
+    }
+
+    /// Methods whose trailing closure's value becomes the elements.
+    static let collecting: Set<String> = ["map", "compactMap"]
+
+    /// `{ T(…) }`, `{ a, b in A.B(…) }`: a closure whose whole body is one
+    /// call of a type-shaped name (every part capitalized, so not
+    /// `Foo.make(…)`); its value's steps. `T.init(…)` counts as `T(…)`.
+    func typeCallBody(open: Int, close: Int) -> [Blueprint.ChainStep]? {
+        var k = open + 1
+        // A parameter header: `a, b in`.
+        var h = k
+        while h < close, (isIdent(h) && text(h) != "in") || isPunct(h, .comma) || isNewline(h) {
+            h += 1
+        }
+        if h < close, isIdent(h), text(h) == "in" {
+            k = h + 1
+        }
+        while k < close, isNewline(k) {
+            k += 1
+        }
+        guard k < close, isIdent(k), text(k).first?.isUppercase == true else { return nil }
+        var steps: [Blueprint.ChainStep] = [.name(text(k))]
+        k += 1
+        while isPunct(k, .dot), isIdent(k + 1) {
+            let part = text(k + 1)
+            if part != "init" {
+                guard part.first?.isUppercase == true else { return nil }
+                steps.append(.member(part))
+            }
+            k += 2
+        }
+        guard isPunct(k, .openParen) else { return nil }
+        let (labels, _, closeParen) = parseCallLabels(k)
+        k = closeParen + 1
+        while k < close, isNewline(k) {
+            k += 1
+        }
+        guard k == close else { return nil }
+        return steps + [.call(labels)]
     }
 
     func dottedReceiver(endingAt r: Int) -> Blueprint.Receiver {

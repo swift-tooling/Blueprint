@@ -1,5 +1,5 @@
 {
-  "originHash" : "7f10781fecc883b676ccfe376f7a8cec88142b8ebcf85c3c9a33fc32c0a5a4e4",
+  "originHash" : "3d69a5f52738a77de9a90d1edb1c686fb02ab789e0cb15f522e3c749a4a81f13",
   "pins" : [
     {
       "identity" : "ansi",
@@ -52,7 +52,7 @@
       "location" : "https://github.com/swift-dsl/DSL.git",
       "state" : {
         "branch" : "master",
-        "revision" : "4d5aee923560685b5650527181182f8d079683b9"
+        "revision" : "d1373419b85606d3b1ab8200bb07687fc66a56ea"
       }
     },
     {
@@ -160,7 +160,7 @@
       "location" : "https://github.com/swift-lco/Path.git",
       "state" : {
         "branch" : "master",
-        "revision" : "b598acf7b0156c546307d3819b4318ecaf2d3168"
+        "revision" : "2865f4e5fe7632d2614c45073de8ac86cfe76161"
       }
     },
     {
@@ -214,7 +214,7 @@
       "location" : "https://github.com/swift-lco/Reporting.git",
       "state" : {
         "branch" : "master",
-        "revision" : "073ae9021b5e606684bf35e1bfa1dd2ee393106c"
+        "revision" : "6674d80bc693e1c72822d4f687f2af191867e53e"
       }
     },
     {

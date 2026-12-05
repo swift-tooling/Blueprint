@@ -108,11 +108,22 @@ public enum BlueprintText {
 
     public static func statistics(_ s: Blueprint.Statistics) -> String {
         let edges = s.edges.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: " · ")
-        return """
+        var text = """
         files \(s.files) · lines \(s.lines) · symbols \(s.symbols) · occurrences \(s.occurrences)
         edges: \(edges)
         not linked: local \(s.local) · external \(s.external)
         """
+        let phases = ["discover", "extract", "link"].compactMap { name in s.phases[name].map { "\(name) \($0) ms" } }
+        if !phases.isEmpty {
+            text += "\nphases: " + phases.joined(separator: " · ")
+        }
+        if !s.withheld.isEmpty {
+            text += "\nnot read: \(s.withheld.count)"
+            for item in s.withheld {
+                text += "\n  \(item.path)  \(item.reason)"
+            }
+        }
+        return text
     }
 
     public static func contains(_ result: Blueprint.ContainsResult, summary: Bool = false) -> String {

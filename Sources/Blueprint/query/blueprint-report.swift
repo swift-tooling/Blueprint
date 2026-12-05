@@ -93,13 +93,23 @@ public extension Blueprint.Index {
                 extendedWithConformance.insert(String(d.name.split(separator: ".").last ?? Substring(d.name)))
             }
         }
-        var inWorld: [String: Bool] = [:]
+        // Whether a conformance reaches outside the world: named there, or
+        // an in-world protocol refining one that is (`State: ServerProcess.State`),
+        // whose requirements nobody here declares.
+        var outside: [String: Bool] = [:]
         func isInWorld(_ name: String) -> Bool {
-            if let known = inWorld[name] { return known }
-            let found: Bool
-            if case .found = lookup(name.trimmingSpaces()) { found = true } else { found = false }
-            inWorld[name] = found
-            return found
+            let name = name.trimmingSpaces()
+            if let known = outside[name] { return !known }
+            outside[name] = false
+            guard case let .found(id) = lookup(name) else {
+                outside[name] = true
+                return false
+            }
+            let symbol = symbols[id]
+            let reaches = symbol.kind == .protocolType
+                && files[symbol.file].declarations[symbol.declaration].inherits.contains { !isInWorld($0) }
+            outside[name] = reaches
+            return !reaches
         }
         let unreferenced = symbols.filter { symbol in
             !reached.contains(symbol.id)

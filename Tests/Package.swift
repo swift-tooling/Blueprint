@@ -19,6 +19,7 @@ let package = Package(
         .package(url: "https://github.com/swift-lco/Readers.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Position.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Writers.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/IO.git", branch: "master"),
         .package(url: "https://github.com/swift-tooling/SwiftSemantics.git", branch: "master"),
         .package(path: ".."),
     ],
@@ -32,6 +33,8 @@ let package = Package(
                 .product(name: "BlueprintTerminal", package: "Blueprint"),
                 .product(name: "Primitives", package: "Primitives"),
                 .product(name: "Reporting", package: "Reporting"),
+                .product(name: "Writers", package: "Writers"),
+                .product(name: "IO", package: "IO"),
                 .product(name: "TestFlows", package: "TestFlows"),
             ]
         ),

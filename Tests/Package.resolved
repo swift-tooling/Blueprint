@@ -1,5 +1,5 @@
 {
-  "originHash" : "4c95fa6197628e65351fc48e998dbec5531c77377b2671bfed827b971721e926",
+  "originHash" : "d4a3a2ca021a4e2565cf8e105b9a4e4578d8ed1c2c6debbe5d7a2850cb5c6965",
   "pins" : [
     {
       "identity" : "ansi",
@@ -214,7 +214,7 @@
       "location" : "https://github.com/swift-lco/Path.git",
       "state" : {
         "branch" : "master",
-        "revision" : "b598acf7b0156c546307d3819b4318ecaf2d3168"
+        "revision" : "2865f4e5fe7632d2614c45073de8ac86cfe76161"
       }
     },
     {

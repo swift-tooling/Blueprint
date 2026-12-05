@@ -9,6 +9,11 @@ public extension Blueprint {
         public var local = 0
         public var external = 0
         public var edges: [String: Int] = [:]
+        /// Found and not read (policy or permissions), relative to the root.
+        public var withheld: [Workspace.Withheld] = []
+        /// Milliseconds per phase of building the index (`discover`,
+        /// `extract`, `link`), where measured.
+        public var phases: [String: Int] = [:]
     }
 
     /// The linked world: symbols, edges with their basis, and lookups over both.
@@ -18,7 +23,7 @@ public extension Blueprint {
         public let files: [FileFacts]
         public let symbols: [Symbol]
         public let edges: [Edge]
-        public let statistics: Statistics
+        public internal(set) var statistics: Statistics
 
         let incoming: [[Int]]
         let outgoing: [[Int]]
@@ -36,6 +41,7 @@ public extension Blueprint {
             root: String,
             modules: [Module],
             files: [FileFacts],
+            withheld: [Workspace.Withheld] = [],
             profile: Profile = .swift
         ) -> Index {
             var linker = Linker(files: files, modules: modules, profile: profile)
@@ -79,6 +85,7 @@ public extension Blueprint {
             statistics.lines = files.reduce(0) { $0 + $1.lineCount }
             statistics.symbols = linker.symbols.count
             statistics.occurrences = files.reduce(0) { $0 + $1.occurrences.count }
+            statistics.withheld = withheld
 
             return Index(
                 root: root,
@@ -522,7 +529,8 @@ private struct Linker {
                 source: source, target: nil, candidates: ids, relation: relation(for: nil),
                 basis: Blueprint.Basis(.candidates), site: site, name: occurrence.name, file: f, context: occurrence.context
             )
-        case let .unresolved(reason, ids):
+        case let .unresolved(reason, found):
+            let ids = leads(found, for: occurrence)
             guard !ids.isEmpty else {
                 statistics.external += 1
                 return
@@ -606,9 +614,13 @@ private struct Linker {
                         return result
                     }
                 }
+                // The type is known: an initializer is one of its own (or
+                // synthesized: memberwise, `rawValue`), never another type's.
+                if occurrence.name == "init", resolve(type) != nil {
+                    return .unresolved("implicit member", found)
+                }
             }
-            let candidates = memberCandidates(named: occurrence.name).filter(isImplicitMember)
-            return .unresolved("implicit member", candidates)
+            return .unresolved("implicit member", memberCandidates(named: occurrence.name).filter(isImplicitMember))
         case .member:
             guard let receiver = occurrence.receiver else {
                 return .external
@@ -1099,6 +1111,27 @@ private struct Linker {
 
     // MARK: implicit members
 
+    /// Above this many, an unresolved site's candidates are not a lead but
+    /// noise: `.init(…)` or `x.count` with no known type would otherwise name
+    /// every initializer or `count` in the world.
+    static let candidateLimit = 12
+
+    /// An unresolved site's candidates worth reading: labels that fit when
+    /// called; none when too many remain.
+    func leads(_ ids: [Int], for occurrence: Blueprint.Occurrence) -> [Int] {
+        guard let labels = occurrence.callLabels else {
+            return ids.count > Self.candidateLimit ? [] : ids
+        }
+        var candidates: [Int] = []
+        for id in ids where matches(symbol: id, labels: labels, trailing: occurrence.trailingClosure) {
+            candidates.append(id)
+            if candidates.count > Self.candidateLimit {
+                return []
+            }
+        }
+        return candidates
+    }
+
     func isImplicitMember(_ symbol: Int) -> Bool {
         let d = declaration(of: symbol)
         return d.isStatic || d.kind == .enumCase || d.kind == .initializer
@@ -1118,8 +1151,9 @@ private struct Linker {
         case .switchValue:
             return returnType(for: occurrence, file: f)
         case .bodyValue:
-            let kind = files[f].scopes[occurrence.scope].kind
-            guard kind == .function || kind == .accessor else { return nil }
+            let scope = files[f].scopes[occurrence.scope]
+            guard scope.kind == .function || scope.kind == .accessor || scope.forwardsResult == true
+            else { return nil }
             return returnType(for: occurrence, file: f)
         case let .written(text):
             return TypeRef(text: text, file: f, scope: occurrence.scope)
@@ -1187,13 +1221,29 @@ private struct Linker {
     /// The return type of the function a `return` sits in, unless a closure
     /// lies between them.
     func returnType(for occurrence: Blueprint.Occurrence, file f: Int) -> TypeRef? {
+        returnType(inScope: occurrence.scope, file: f)
+    }
+
+    func returnType(inScope scope: Int, file f: Int) -> TypeRef? {
         let facts = files[f]
-        var current: Int? = occurrence.scope
+        var current: Int? = scope
         while let s = current {
             let sc = facts.scopes[s]
             if sc.kind == .closure {
                 // `{ x -> Node in … }`: a written result type.
-                return sc.result.map { TypeRef(text: $0, file: f, scope: s) }
+                if let result = sc.result {
+                    return TypeRef(text: result, file: f, scope: s)
+                }
+                // `return xs.map { … }`: the function's result, one level in
+                // (`T?` → `T`, `[T]` → `T`).
+                guard sc.forwardsResult == true, let parent = sc.parent,
+                      let outer = returnType(inScope: parent, file: f)
+                else { return nil }
+                let text = outer.text.trimmingSpaces()
+                if text.hasSuffix("?") {
+                    return outer.with(Self.unwrapped(text))
+                }
+                return Self.arrayElement(text).map(outer.with)
             }
             if let owner = sc.owner, sc.kind == .function || sc.kind == .accessor {
                 let d = facts.declarations[owner]
@@ -1419,6 +1469,9 @@ private struct Linker {
                 i += 1
             case let .payload(name, position):
                 current = payloadType(name, position: position, of: type)
+                i += 1
+            case .collected:
+                current = type.with("[\(type.text)]")
                 i += 1
             }
         }
