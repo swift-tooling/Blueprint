@@ -6,8 +6,8 @@ import TestFlows
 
 /// The index through Primitives' shapes: neighbourhood graphs and outline trees.
 enum ProjectionFlows {
-    static let flows: [TestFlow] = [
-        TestFlow("projection-neighbourhood", tags: ["projection", "graph"]) {
+    static let flows: [Test] = [
+        Test("projection-neighbourhood", tags: ["projection", "graph"]) {
             let index = SampleWorldFlows.world
             let implementation = try FixtureWorld.symbol(index, "Shelf.place(_:at:)")
             let hood = index.neighbourhood(.init(symbol: implementation, depth: 1))
@@ -28,7 +28,7 @@ enum ProjectionFlows {
             return [.field("uncertain", "\(hood.uncertain)")]
         },
 
-        TestFlow("projection-neighbourhood-limit", tags: ["projection", "graph"]) {
+        Test("projection-neighbourhood-limit", tags: ["projection", "graph"]) {
             let index = SampleWorldFlows.world
             let implementation = try FixtureWorld.symbol(index, "Shelf.place(_:at:)")
             let hood = index.neighbourhood(.init(symbol: implementation, depth: 2, limit: 3))
@@ -37,13 +37,13 @@ enum ProjectionFlows {
             return []
         },
 
-        TestFlow("views-neighbourhood-document", tags: ["views"]) {
+        Test("views-neighbourhood-document", tags: ["views"]) {
             let index = SampleWorldFlows.world
             let implementation = try FixtureWorld.symbol(index, "Shelf.place(_:at:)")
             let document = try BlueprintViews.neighbourhood(index.neighbourhood(.init(symbol: implementation)))
             try Expect.equal(document.title, "Who uses Shelf.place(_:at:)", "title")
             guard case let .graph(graph) = document.blocks[1], case let .table(table) = document.blocks[2] else {
-                throw TestFlowAssertionFailure(label: "blocks", message: "expected facts, graph, table")
+                throw TestAssertionFailure(label: "blocks", message: "expected facts, graph, table")
             }
             try Expect.equal(graph.nodes.count, 6, "graph block carries the neighbourhood")
             try Expect.equal(document.datasets.first { $0.id == table.dataset }?.rows.count, graph.edges.count, "one table row per drawn edge")
@@ -56,18 +56,18 @@ enum ProjectionFlows {
             return []
         },
 
-        TestFlow("views-outline-document", tags: ["views"]) {
+        Test("views-outline-document", tags: ["views"]) {
             let index = SampleWorldFlows.world
             let path = index.files[0].path
             guard let outline = index.outline(path: path) else {
-                throw TestFlowAssertionFailure(label: "outline", message: "no outline")
+                throw TestAssertionFailure(label: "outline", message: "no outline")
             }
             let document = try BlueprintViews.outline(outline)
             try Expect.equal(document.datasets[0].rows.count, outline.entries.count, "one row per declaration")
             return []
         },
 
-        TestFlow("projection-outline-tree", tags: ["projection", "tree"]) {
+        Test("projection-outline-tree", tags: ["projection", "tree"]) {
             let source = """
             struct Outer {
                 struct Inner {
@@ -79,7 +79,7 @@ enum ProjectionFlows {
             """
             let index = FixtureWorld.single(source)
             guard let tree = index.outlineTree(path: "m.swift") else {
-                throw TestFlowAssertionFailure(label: "outline", message: "no tree")
+                throw TestAssertionFailure(label: "outline", message: "no tree")
             }
             try Expect.equal(tree.roots.map(\.value.name), ["Outer", "c()"], "top level")
             try Expect.equal(tree.roots[0].children.map(\.value.name), ["Outer.Inner", "Outer.b()"], "nested in Outer")

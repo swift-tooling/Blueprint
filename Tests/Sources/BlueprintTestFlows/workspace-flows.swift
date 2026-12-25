@@ -7,8 +7,8 @@ import Writers
 /// Discovery on disk: a directory of packages maps as one world, and what
 /// the policy withholds (`env` anywhere) is reported, never read.
 enum WorkspaceFlows {
-    static let flows: [TestFlow] = [
-        TestFlow("workspace-monorepo-withheld", tags: ["workspace"]) {
+    static let flows: [Test] = [
+        Test("workspace-monorepo-withheld", tags: ["workspace"]) {
             let base = URL(fileURLWithPath: NSTemporaryDirectory())
                 .appendingPathComponent("BlueprintWorkspace-\(UUID().uuidString)", isDirectory: true)
             defer {

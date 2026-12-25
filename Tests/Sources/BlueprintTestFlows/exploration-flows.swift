@@ -5,8 +5,8 @@ import TestFlows
 
 /// The explorer's state machine: grow in place, refocus with a trail, back exactly.
 enum ExplorationFlows {
-    static let flows: [TestFlow] = [
-        TestFlow("exploration-grows-in-place", tags: ["exploration"]) {
+    static let flows: [Test] = [
+        Test("exploration-grows-in-place", tags: ["exploration"]) {
             let index = SampleWorldFlows.world
             let requirement = try FixtureWorld.symbol(index, "Shelving.place(_:at:)")
             var exploration = Blueprint.Exploration(root: requirement)
@@ -29,7 +29,7 @@ enum ExplorationFlows {
             return []
         },
 
-        TestFlow("exploration-refocus-and-back", tags: ["exploration"]) {
+        Test("exploration-refocus-and-back", tags: ["exploration"]) {
             let index = SampleWorldFlows.world
             let requirement = try FixtureWorld.symbol(index, "Shelving.place(_:at:)")
             var exploration = Blueprint.Exploration(root: requirement)
@@ -45,7 +45,7 @@ enum ExplorationFlows {
             return []
         },
 
-        TestFlow("explore-session", tags: ["exploration", "terminal"]) {
+        Test("explore-session", tags: ["exploration", "terminal"]) {
             let index = SampleWorldFlows.world
             let requirement = try FixtureWorld.symbol(index, "Shelving.place(_:at:)")
             var session = ExploreSession(index: index, root: requirement)
@@ -59,7 +59,7 @@ enum ExplorationFlows {
             return []
         },
 
-        TestFlow("exploration-cycles", tags: ["exploration"]) {
+        Test("exploration-cycles", tags: ["exploration"]) {
             let source = """
             func a() { b() }
             func b() { a() }

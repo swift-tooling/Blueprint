@@ -440,8 +440,8 @@ enum ConstructFlows {
     }
     """
 
-    static let flows: [TestFlow] = [
-        TestFlow("construct-strings", tags: ["construct", "scanner"]) {
+    static let flows: [Test] = [
+        Test("construct-strings", tags: ["construct", "scanner"]) {
             let index = FixtureWorld.single(strings)
             let calls = index.edges.filter { $0.name == "f" }
             try Expect.equal(calls.count, 1, "only the interpolated A().f() is code")
@@ -451,7 +451,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-shadowing", tags: ["construct", "scope"]) {
+        Test("construct-shadowing", tags: ["construct", "scope"]) {
             let index = FixtureWorld.single(shadowing)
             let lines = shadowing.split(separator: "\n", omittingEmptySubsequences: false)
             let uses = lines.indices.filter { lines[$0].contains("_ = value") }.map { $0 + 1 }
@@ -461,7 +461,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-implicit-member", tags: ["construct", "resolution"]) {
+        Test("construct-implicit-member", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(implicit)
             try Expect.equal(FixtureWorld.at(index, implicit, "run(.fast)", "fast"), "references Mode.fast inferred", "argument: the parameter's type")
             try Expect.equal(FixtureWorld.at(index, implicit, "m == .slow", "slow"), "references Mode.slow inferred", "compared with a typed value")
@@ -485,7 +485,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-alias", tags: ["construct", "resolution"]) {
+        Test("construct-alias", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(alias)
             try Expect.equal(FixtureWorld.at(index, alias, "n.go()", "go"), "calls Real.go() qualified", "alias followed one hop")
             try Expect.equal(
@@ -496,21 +496,21 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-case-pattern", tags: ["construct", "scope"]) {
+        Test("construct-case-pattern", tags: ["construct", "scope"]) {
             let index = FixtureWorld.single(casePattern)
             try Expect.equal(FixtureWorld.at(index, casePattern, "return value", "value"), "none", "a payload binding is local")
             try Expect.true(FixtureWorld.at(index, casePattern, "case let .found", "found").contains("Result.found"), "the case is still seen")
             return []
         },
 
-        TestFlow("construct-chains", tags: ["construct", "resolution"]) {
+        Test("construct-chains", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(chains)
             try Expect.equal(FixtureWorld.at(index, chains, "facts.scopes[s].owner", "owner"), "references Scope.owner inferred", "member, subscript, member")
             try Expect.equal(FixtureWorld.at(index, chains, "_ = scope.owner", "owner"), "references Scope.owner inferred", "for-in element of a local's chain")
             return []
         },
 
-        TestFlow("construct-bindings", tags: ["construct", "resolution"]) {
+        Test("construct-bindings", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(bindings)
             try Expect.equal(FixtureWorld.at(index, bindings, "_ = item.name", "name"), "references Item.name inferred", "enumerated element")
             try Expect.equal(FixtureWorld.at(index, bindings, "_ = spare.name", "name"), "references Item.name qualified", "guard let shorthand over a property")
@@ -522,7 +522,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-closures", tags: ["construct", "resolution"]) {
+        Test("construct-closures", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(closures)
             try Expect.equal(FixtureWorld.at(index, closures, "map { $0.weight }", "weight"), "references Edge.weight inferred", "$0 of map")
             try Expect.equal(FixtureWorld.at(index, closures, "edge in edge.weight", "weight"), "references Edge.weight inferred", "named parameter of filter")
@@ -555,7 +555,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-protocol-semantics", tags: ["construct", "resolution"]) {
+        Test("construct-protocol-semantics", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(protocols)
             try Expect.equal(FixtureWorld.at(index, protocols, "return parts()", "parts"), "calls Command.parts() dispatch", "self call in a protocol extension is dynamic")
             let inits = index.edges.filter { $0.name == "Name" && $0.relation == .calls }.compactMap { $0.target.map { index.symbols[$0].display } }
@@ -578,7 +578,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-dsl", tags: ["construct", "resolution"]) {
+        Test("construct-dsl", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(dsl)
             try Expect.equal(FixtureWorld.at(index, dsl, "var values: [Name: String]", "Name"), "references Name lexical", "dictionary key type")
             try Expect.equal(FixtureWorld.at(index, dsl, "@Builder _ build", "Builder"), "annotates Builder lexical", "attribute on a parameter")
@@ -593,7 +593,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-local-types", tags: ["construct", "scope"]) {
+        Test("construct-local-types", tags: ["construct", "scope"]) {
             let source = """
             struct Step { var edge: Int }
             struct Index {
@@ -613,14 +613,14 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-memberwise-labels", tags: ["construct", "resolution"]) {
+        Test("construct-memberwise-labels", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(memberwise)
             try Expect.equal(FixtureWorld.at(index, memberwise, "Plain(name:", "name"), "references Plain.name qualified", "label names the stored property")
             try Expect.equal(FixtureWorld.at(index, memberwise, "Custom(name:", "name"), "none", "a declared init takes the labels")
             return []
         },
 
-        TestFlow("construct-nested", tags: ["construct", "resolution"]) {
+        Test("construct-nested", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(nested)
             try Expect.equal(
                 FixtureWorld.at(index, nested, "Outer.Inner.make()", "make"),
@@ -630,7 +630,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-conditional", tags: ["construct", "scanner"]) {
+        Test("construct-conditional", tags: ["construct", "scanner"]) {
             let index = FixtureWorld.single(conditional)
             let names = Set(index.symbols.map(\.name))
             try Expect.true(names.contains("mac") && names.contains("other"), "both branches are extracted")
@@ -638,20 +638,20 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-generic", tags: ["construct", "resolution"]) {
+        Test("construct-generic", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(generic)
             try Expect.equal(FixtureWorld.at(index, generic, "t.p()", "p"), "calls P.p() dispatch", "constraint gives dispatch")
             return []
         },
 
-        TestFlow("construct-argument-labels", tags: ["construct", "scanner"]) {
+        Test("construct-argument-labels", tags: ["construct", "scanner"]) {
             let index = FixtureWorld.single(labels)
             try Expect.equal(FixtureWorld.at(index, labels, "call(label: 1)", "label"), "none", "an argument label is not a reference")
             try Expect.equal(FixtureWorld.at(index, labels, "call(label: 1)", "call"), "calls L.call(label:) lexical", "the call itself")
             return []
         },
 
-        TestFlow("construct-accessors", tags: ["construct", "scanner"]) {
+        Test("construct-accessors", tags: ["construct", "scanner"]) {
             let index = FixtureWorld.single(accessors)
             let names = Set(index.edges.map(\.name))
             try Expect.false(names.contains("get") || names.contains("set"), "accessor words are not names")
@@ -660,7 +660,7 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-modifiers", tags: ["construct", "declarations"]) {
+        Test("construct-modifiers", tags: ["construct", "declarations"]) {
             let index = FixtureWorld.single(modifiers)
             let make = try FixtureWorld.symbol(index, "K.make")
             try Expect.equal(index.symbols[make].kind, .function, "class func is a function")
@@ -671,14 +671,14 @@ enum ConstructFlows {
             return []
         },
 
-        TestFlow("construct-enum-cases", tags: ["construct", "declarations"]) {
+        Test("construct-enum-cases", tags: ["construct", "declarations"]) {
             let index = FixtureWorld.single(ConstructFlows.cases)
             let found = index.symbols.filter { $0.kind == .enumCase }.map(\.display).sorted()
             try Expect.equal(found, ["E.a", "E.b(_:)"], "enum cases are symbols; switch cases are patterns")
             return []
         },
 
-        TestFlow("construct-external-extension", tags: ["construct", "resolution"]) {
+        Test("construct-external-extension", tags: ["construct", "resolution"]) {
             let index = FixtureWorld.single(externalExtension)
             try Expect.equal(
                 FixtureWorld.at(index, externalExtension, "s.shout()", "shout"),

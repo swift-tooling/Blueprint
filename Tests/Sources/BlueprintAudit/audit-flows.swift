@@ -53,14 +53,14 @@ enum AuditFlows {
         exceptions.contains { $0.symbol == finding.symbol && $0.site == finding.site.description }
     }
 
-    static let flows: [TestFlow] = [
-        TestFlow("sourcekit-planted-edge", tags: ["audit", "sourcekit"]) {
+    static let flows: [Test] = [
+        Test("sourcekit-planted-edge", tags: ["audit", "sourcekit"]) {
             let run = try await shared.value
             try Expect.true(run.report.wrong.contains(run.planted), "the planted edge is reported as wrong")
             return [.field("planted", run.planted.description)]
         },
 
-        TestFlow("sourcekit-precision", tags: ["audit", "sourcekit"]) {
+        Test("sourcekit-precision", tags: ["audit", "sourcekit"]) {
             let run = try await shared.value
             let report = run.report
             let wrong = report.wrong.filter { $0 != run.planted && !accepted($0) }
@@ -105,7 +105,7 @@ enum AuditFlows {
             return diagnostics
         },
 
-        TestFlow("sourcekit-exceptions-current", tags: ["audit", "sourcekit"]) {
+        Test("sourcekit-exceptions-current", tags: ["audit", "sourcekit"]) {
             let run = try await shared.value
             let produced = Set(run.report.wrong + run.report.missed.values.flatMap { $0 })
             let stale = exceptions.filter { exception in

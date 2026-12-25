@@ -3,8 +3,8 @@ import BlueprintText
 import TestFlows
 
 enum QueryFlows {
-    static let flows: [TestFlow] = [
-        TestFlow("find-forms", tags: ["query", "find"]) {
+    static let flows: [Test] = [
+        Test("find-forms", tags: ["query", "find"]) {
             let index = SampleWorldFlows.world
             try Expect.equal(index.find("Shelving.place").symbols.map(\.display), ["Shelving.place(_:at:)"], "qualified")
             try Expect.equal(index.find("place(_:)").symbols.map(\.display), ["Shelf.place(_:)"], "labels")
@@ -21,7 +21,7 @@ enum QueryFlows {
             return []
         },
 
-        TestFlow("expand-weakest-hop", tags: ["query", "expand"]) {
+        Test("expand-weakest-hop", tags: ["query", "expand"]) {
             let source = """
             struct T { func a() {} }
             func makeT() -> T { T() }
@@ -51,7 +51,7 @@ enum QueryFlows {
             return []
         },
 
-        TestFlow("report-sections", tags: ["query", "report"]) {
+        Test("report-sections", tags: ["query", "report"]) {
             let source = """
             struct Hub { func use() {} }
             func a(h: Hub) { h.use() }
@@ -75,7 +75,7 @@ enum QueryFlows {
             return []
         },
 
-        TestFlow("contains-maps-contents", tags: ["query", "contains"]) {
+        Test("contains-maps-contents", tags: ["query", "contains"]) {
             let source = """
             struct Card {
                 // uses --wc-gap from the theme
@@ -111,22 +111,22 @@ enum QueryFlows {
             return []
         },
 
-        TestFlow("lookup-ambiguity", tags: ["query", "find"]) {
+        Test("lookup-ambiguity", tags: ["query", "find"]) {
             let index = SampleWorldFlows.world
             guard case let .ambiguous(ids) = index.lookup("place") else {
-                throw TestFlowAssertionFailure(label: "place", message: "expected an ambiguous lookup")
+                throw TestAssertionFailure(label: "place", message: "expected an ambiguous lookup")
             }
             try Expect.equal(ids.count, 3, "three declarations named place")
             guard case .similar = index.lookup("Shelvng") else {
-                throw TestFlowAssertionFailure(label: "Shelvng", message: "a typo is close, not ambiguous")
+                throw TestAssertionFailure(label: "Shelvng", message: "a typo is close, not ambiguous")
             }
             guard case .found = index.lookup("Shelf.place(_:at:)") else {
-                throw TestFlowAssertionFailure(label: "Shelf.place(_:at:)", message: "expected one symbol")
+                throw TestAssertionFailure(label: "Shelf.place(_:at:)", message: "expected one symbol")
             }
             return []
         },
 
-        TestFlow("expand-paging", tags: ["query", "expand"]) {
+        Test("expand-paging", tags: ["query", "expand"]) {
             let index = SampleWorldFlows.world
             let requirement = try FixtureWorld.symbol(index, "Shelving.place(_:at:)")
             // implementation, two dispatch callers, one $0 call; the test calls Shelf.place directly
@@ -144,10 +144,10 @@ enum QueryFlows {
             return []
         },
 
-        TestFlow("outline-sample", tags: ["query", "outline"]) {
+        Test("outline-sample", tags: ["query", "outline"]) {
             let index = SampleWorldFlows.world
             guard let outline = index.outline(path: "Shelf/shelf.swift") else {
-                throw TestFlowAssertionFailure(label: "outline", message: "no outline")
+                throw TestAssertionFailure(label: "outline", message: "no outline")
             }
             let kinds = outline.entries.map { "\($0.depth) \($0.kind) \($0.name)" }
             try Expect.equal(

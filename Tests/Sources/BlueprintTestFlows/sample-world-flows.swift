@@ -91,8 +91,8 @@ enum SampleWorldFlows {
         ])
     }
 
-    static let flows: [TestFlow] = [
-        TestFlow("sample-keys", tags: ["sample", "keys"]) {
+    static let flows: [Test] = [
+        Test("sample-keys", tags: ["sample", "keys"]) {
             let index = world
             let keys = Set(index.symbols.map(\.key))
             try Expect.true(keys.contains("swift:Shelf/Shelving.place(_:Item,at:Int)"), "requirement key")
@@ -103,7 +103,7 @@ enum SampleWorldFlows {
             return [.field("symbols", "\(index.symbols.count)")]
         },
 
-        TestFlow("sample-bases", tags: ["sample", "resolution"]) {
+        Test("sample-bases", tags: ["sample", "resolution"]) {
             let index = world
             let s = "Shelf/shelf.swift"
             let t = "Storeroom/stock.swift"
@@ -131,7 +131,7 @@ enum SampleWorldFlows {
             return []
         },
 
-        TestFlow("sample-implements", tags: ["sample", "relations"]) {
+        Test("sample-implements", tags: ["sample", "relations"]) {
             let index = world
             let requirement = try FixtureWorld.symbol(index, "Shelving.place(_:at:)")
             let implementations = index.implementations(of: requirement).map { index.symbols[$0].display }
@@ -139,7 +139,7 @@ enum SampleWorldFlows {
             return []
         },
 
-        TestFlow("sample-expand-dispatch", tags: ["sample", "expand"]) {
+        Test("sample-expand-dispatch", tags: ["sample", "expand"]) {
             let index = world
             let implementation = try FixtureWorld.symbol(index, "Shelf.place(_:at:)")
             let page = index.expand(.init(symbol: implementation, direction: .incoming, depth: 1))
@@ -161,7 +161,7 @@ enum SampleWorldFlows {
             return [.field("page", BlueprintText.page(page))]
         },
 
-        TestFlow("sample-literal", tags: ["sample", "find"]) {
+        Test("sample-literal", tags: ["sample", "find"]) {
             let result = world.find("\"stock_audit\"")
             try Expect.equal(result.symbols.map(\.display), ["Audit"], "literal fact leads to its declaration")
             return []
